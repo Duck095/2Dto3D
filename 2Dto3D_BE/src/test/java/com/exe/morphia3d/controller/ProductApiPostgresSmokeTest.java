@@ -47,6 +47,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -266,10 +267,12 @@ class ProductApiPostgresSmokeTest {
         });
 
         Path frontend = Path.of(System.getProperty("user.dir")).getParent().resolve("2Dto3D_FE");
+        Path browserLog = browserLogFile();
         ProcessBuilder browserCommand = new ProcessBuilder("node", "node_modules/@playwright/test/cli.js", "test",
                 "--config=playwright.e2e.config.js", "playwright-e2e/private-glb-spring.e2e.js")
                 .directory(frontend.toFile())
-                .inheritIO();
+                .redirectErrorStream(true)
+                .redirectOutput(browserLog.toFile());
         browserCommand.environment().put("GLB_BACKEND_URL", "http://127.0.0.1:" + port);
         browserCommand.environment().put("GLB_ADMIN_JWT", adminToken);
         browserCommand.environment().put("GLB_USER_JWT", userToken);
@@ -277,8 +280,8 @@ class ProductApiPostgresSmokeTest {
         Process browserTest = browserCommand.start();
         boolean exited = browserTest.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
         if (!exited) browserTest.destroyForcibly();
-        assertThat(exited).as("Spring-backed Three.js Playwright process should finish in time").isTrue();
-        assertThat(browserTest.exitValue()).as("Spring-backed Three.js Playwright process exit code").isZero();
+        assertThat(exited).as("Spring-backed Three.js Playwright process should finish in time; output: %s", browserLog).isTrue();
+        assertThat(browserTest.exitValue()).as("Spring-backed Three.js Playwright process exit code; output: %s", browserLog).isZero();
     }
 
     @Test
@@ -294,18 +297,20 @@ class ProductApiPostgresSmokeTest {
         User admin = saveFixtureUser(Role.ADMIN);
         String adminToken = jwtUtil.generateToken(userDetailsService.loadUserByUsername(admin.getEmail()));
         Path frontend = Path.of(System.getProperty("user.dir")).getParent().resolve("2Dto3D_FE");
+        Path browserLog = browserLogFile();
         ProcessBuilder browserCommand = new ProcessBuilder("node", "node_modules/@playwright/test/cli.js", "test",
                 "--config=playwright.e2e.config.js", "playwright-e2e/admin-material-catalog.e2e.js")
                 .directory(frontend.toFile())
-                .inheritIO();
+                .redirectErrorStream(true)
+                .redirectOutput(browserLog.toFile());
         browserCommand.environment().put("ADMIN_CATALOG_BACKEND_URL", "http://127.0.0.1:" + port);
         browserCommand.environment().put("ADMIN_CATALOG_JWT", adminToken);
         browserCommand.environment().put("ADMIN_CATALOG_RUN_ID", runId);
         Process browserTest = browserCommand.start();
         boolean exited = browserTest.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
         if (!exited) browserTest.destroyForcibly();
-        assertThat(exited).as("Spring-backed material catalog Playwright process should finish in time").isTrue();
-        assertThat(browserTest.exitValue()).as("Spring-backed material catalog Playwright process exit code").isZero();
+        assertThat(exited).as("Spring-backed material catalog Playwright process should finish in time; output: %s", browserLog).isTrue();
+        assertThat(browserTest.exitValue()).as("Spring-backed material catalog Playwright process exit code; output: %s", browserLog).isZero();
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM colors WHERE name IN (?, ?)", Integer.class, firstColor, secondColor)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM materials WHERE name=?", Integer.class, materialName)).isEqualTo(1);
@@ -456,6 +461,12 @@ class ProductApiPostgresSmokeTest {
         }
         throw new IllegalStateException("Candidate Vite server did not become ready: "
                 + java.nio.file.Files.readString(logs));
+    }
+
+    private Path browserLogFile() throws java.io.IOException {
+        Path logs = Path.of(System.getProperty("user.dir"), ".mvn-target", "product-api-browser-logs");
+        Files.createDirectories(logs);
+        return Files.createTempFile(logs, "playwright-", ".log");
     }
 
     private void stopVite() {
