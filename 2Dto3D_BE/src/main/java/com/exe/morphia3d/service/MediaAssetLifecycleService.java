@@ -432,6 +432,19 @@ public class MediaAssetLifecycleService {
     private boolean isTrustedSecureUrl(MediaUploadResult result) {
         try {
             URI uri = URI.create(result.secureUrl());
+            if ("authenticated".equals(result.deliveryType())) {
+                String prefix = "/" + cloudName() + "/raw/authenticated/";
+                String suffix = "/v" + result.providerVersion() + "/" + result.publicId();
+                String path = uri.getPath();
+                if (!"raw".equals(result.resourceType()) || path == null
+                        || !path.startsWith(prefix) || !path.endsWith(suffix)) return false;
+                String signatureSegment = path.substring(prefix.length(), path.length() - suffix.length());
+                return "https".equalsIgnoreCase(uri.getScheme())
+                        && CLOUDINARY_DELIVERY_HOST.equalsIgnoreCase(uri.getHost())
+                        && (uri.getPort() == -1 || uri.getPort() == 443)
+                        && uri.getUserInfo() == null && uri.getQuery() == null && uri.getFragment() == null
+                        && signatureSegment.matches("s--[A-Za-z0-9_-]{8,}--");
+            }
             String suffix = result.mediaKind() == MediaKind.IMAGE ? "." + result.format() : "";
             String expectedPath = "/" + cloudName() + "/" + result.resourceType() + "/" + result.deliveryType()
                     + "/v" + result.providerVersion() + "/" + result.publicId() + suffix;

@@ -4,6 +4,7 @@ import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { Box3, Box3Helper } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
+import { getStoredToken } from '../../utils/authToken';
 import AdminProductMeshConfiguration from './AdminProductMeshConfiguration';
 import { useAuth } from '../../context/AuthContext';
 import AdminTable from '../../components/admin/AdminTable';
@@ -11,7 +12,7 @@ import StatusBadge from '../../components/admin/StatusBadge';
 import Button from '../../components/ui/Button';
 import EmptyState from '../../components/ui/EmptyState';
 import ErrorState from '../../components/ui/ErrorState';
-import { archiveAdminProduct, createAdminProductDraft, getAdminProduct, getPublishedAdminProductMedia, listAdminProductPrintAssets, listAdminProducts, publishAdminProduct, updateAdminProduct, uploadAdminProductPrintAsset } from '../../features/admin/products/adminProductApi';
+import { archiveAdminProduct, createAdminProductDraft, getAdminMeshLoadErrorMessage, getAdminProduct, getAdminProductPreviewMedia, listAdminProductPrintAssets, listAdminProducts, publishAdminProduct, updateAdminProduct, uploadAdminProductPrintAsset } from '../../features/admin/products/adminProductApi';
 import { buildMetadataPayload, classifyAdminApiError, getAdminMutationErrorMessage, inspectGlbScene, validateGlbFile, validateOfflineGlb, validateThreeMfFile } from '../../features/admin/products/adminProductContract';
 import './admin-products.css';
 
@@ -242,22 +243,24 @@ export default function AdminProductsPage() {
       setPublishedPreview({ productId: null, status: 'idle', gltf: null, error: '' });
       return undefined;
     }
-    if (product.status !== 'ACTIVE') {
-      setPublishedPreview({ productId: Number(product.id), status: 'unavailable', gltf: null, error: '' });
-      return undefined;
-    }
-
     const controller = new AbortController();
     let cancelled = false;
     setPublishedPreview({ productId: Number(product.id), status: 'loading', gltf: null, error: '' });
-    getPublishedAdminProductMedia(product.id, { signal: controller.signal }).then(({ model3dUrl }) =>
-      new GLTFLoader().loadAsync(model3dUrl)).then(gltf => {
+    getAdminProductPreviewMedia(product.id, { signal: controller.signal }).then(({ model3dUrl }) => {
+      const loader = new GLTFLoader();
+      const token = getStoredToken();
+      loader.setRequestHeader(token ? { Authorization: `Bearer ${token}` } : {});
+      return loader.loadAsync(model3dUrl);
+    }).then(gltf => {
       if (!cancelled && !controller.signal.aborted) {
         setPublishedPreview({ productId: Number(product.id), status: 'ready', gltf, error: '' });
       }
-    }).catch(() => {
+    }).catch(error => {
       if (!cancelled && !controller.signal.aborted) {
-        setPublishedPreview({ productId: Number(product.id), status: 'error', gltf: null, error: 'Không thể tải GLB công khai đã xác thực. Hãy thử tải lại.' });
+        const message = error?.response || /không đúng hợp đồng/i.test(error?.message || '')
+          ? getAdminMeshLoadErrorMessage('preview', error)
+          : 'Không tải được GLB đã xuất bản. Kiểm tra kết nối hoặc trạng thái asset rồi thử lại.';
+        setPublishedPreview({ productId: Number(product.id), status: 'error', gltf: null, error: message });
       }
     });
     return () => { cancelled = true; controller.abort(); };
@@ -368,7 +371,7 @@ export default function AdminProductsPage() {
         <AdminTextField label="Danh mục" name="category" value={createValues.category} maxLength={100} hint="Tối đa 100 ký tự." onChange={event => setCreateValues(value => ({ ...value, category: event.target.value }))} />
         <AdminTextField as="textarea" label="Mô tả" name="description" value={createValues.description} maxLength={255} hint="Tối đa 255 ký tự." onChange={event => setCreateValues(value => ({ ...value, description: event.target.value }))} />
         <AdminTextField as="input" type="file" label="Ảnh sản phẩm" name="images" multiple accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" hint="Chọn 1–8 ảnh JPG, PNG hoặc WebP; tối đa 10 MiB mỗi ảnh." onChange={event => setImages(Array.from(event.target.files || []))} />
-        <AdminTextField as="input" type="file" label="Mô hình 3D (GLB)" name="model" accept=".glb,model/gltf-binary,application/octet-stream" hint="Một tệp .glb, tối đa 50 MiB. Trình duyệt phải nhận diện MIME là model/gltf-binary hoặc application/octet-stream; Backend vẫn kiểm tra nội dung GLB thực tế." onChange={event => chooseModelFile(event.target.files?.[0] || null)} />
+        <AdminTextField as="input" type="file" label="Mô hình 3D (GLB)" name="model" accept=".glb,model/gltf-binary,application/octet-stream" hint="Một tệp .glb, tối đa 50 MiB. Nếu trình duyệt để trống MIME, Inspector sẽ kiểm tra cấu trúc GLB thực tế trước khi phân tích." onChange={event => chooseModelFile(event.target.files?.[0] || null)} />
         <MeshInspector file={modelFile} gltf={glbInspection.gltf} result={glbInspection.result} loading={glbInspection.loading} error={glbInspection.error} selectedId={selectedMeshId} displayNames={meshDisplayNames} onSelect={id => id && setSelectedMeshId(id)} onDisplayNameChange={(id, name) => setMeshDisplayNames(current => ({ ...current, [id]: name }))} />
         {createError && <p className="admin-product-error" role="alert">{createError}</p>}
         <div className="admin-product-actions"><Button type="submit" loading={creating} disabled={creating || glbInspection.loading || Boolean(modelFile && (glbInspection.file !== modelFile || glbInspection.error || !glbInspection.result))}>Tạo bản nháp</Button>{glbInspection.loading && <span role="status">Đang phân tích GLB; chưa thể gửi biểu mẫu.</span>}<span>Thao tác gửi tệp lên Backend; không tạo giá bán hoặc đơn hàng.</span></div>
@@ -395,9 +398,8 @@ export default function AdminProductsPage() {
     {selectedId != null && <section className="admin-product-card" aria-labelledby="admin-product-edit-title"><div className="admin-product-section-heading"><div><p className="admin-products-kicker">CHỈNH SỬA</p><h3 id="admin-product-edit-title">{detail.product?.name || `Sản phẩm ${selectedId}`}</h3></div><Button type="button" size="sm" variant="ghost" onClick={() => { if (meshHasUnsavedChanges && !window.confirm('Có thay đổi cấu hình mesh chưa lưu. Bạn có muốn đóng và bỏ thay đổi?')) return; setSelectedId(null); setEditValues(null); }}>Đóng</Button></div>
       {detail.loading ? <p role="status">Đang tải chi tiết sản phẩm…</p> : detail.error ? <ErrorState title="Không thể tải chi tiết" message={classifyAdminApiError(detail.error).message} onRetry={refresh} /> : detail.product && editValues && <>
         <dl className="admin-product-file-info"><div><dt>ID</dt><dd>{detail.product.id}</dd></div><div><dt>Mô hình hiện tại</dt><dd>{detail.product.filePath3d ? 'Đã có tệp mô hình' : 'Backend chưa cung cấp thông tin tệp'}</dd></div><div><dt>Ảnh</dt><dd>{Array.isArray(detail.product.modelImages) ? `${detail.product.modelImages.length} ảnh` : 'Backend chưa cung cấp thông tin ảnh'}</dd></div></dl>
-        {detail.product.status === 'ACTIVE' && publishedPreview.productId === Number(selectedId) && publishedPreview.status === 'loading' && <p role="status">Đang tải lại GLB đã xuất bản…</p>}
-        {detail.product.status === 'ACTIVE' && publishedPreview.productId === Number(selectedId) && publishedPreview.status === 'error' && <div className="admin-product-error" role="alert">{publishedPreview.error} <Button type="button" size="sm" variant="outline" onClick={retryPublishedMedia}>Thử tải lại GLB</Button></div>}
-        {detail.product.status !== 'ACTIVE' && <p className="admin-product-note">GLB lưu trữ chỉ được tải lại sau khi sản phẩm được xuất bản. Bản nháp chỉ dùng preview cục bộ trong phiên đã tải lên.</p>}
+        {publishedPreview.productId === Number(selectedId) && publishedPreview.status === 'loading' && <p role="status">Đang tải GLB riêng tư đã lưu…</p>}
+        {publishedPreview.productId === Number(selectedId) && publishedPreview.status === 'error' && <div className="admin-product-error" role="alert">{publishedPreview.error} <Button type="button" size="sm" variant="outline" onClick={retryPublishedMedia}>Thử tải lại GLB</Button></div>}
         <p className="admin-product-note">Thay ảnh hoặc file GLB chưa được hỗ trợ trong phiên bản này.</p>
         <section className="admin-print-assets" aria-labelledby="admin-print-assets-title">
           <div className="admin-product-section-heading"><div><p className="admin-products-kicker">TỆP SẢN XUẤT RIÊNG TƯ</p><h4 id="admin-print-assets-title">Tệp 3MF</h4></div></div>

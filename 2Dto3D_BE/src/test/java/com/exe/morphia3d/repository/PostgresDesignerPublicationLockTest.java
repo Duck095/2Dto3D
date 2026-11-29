@@ -191,13 +191,13 @@ class PostgresDesignerPublicationLockTest {
                 .locations("classpath:db/migration").schemas("public").defaultSchema("public")
                 .baselineOnMigrate(false).load();
         MigrateResult postV14 = currentSchema.migrate();
-        if (postV14.migrationsExecuted != 7) {
-            throw new IllegalStateException("Current publication schema must apply V15 through V21");
+        if (postV14.migrationsExecuted != 18) {
+            throw new IllegalStateException("Current publication schema must apply V15 through V32");
         }
         currentSchema.validate();
         if (!adminJdbc.queryForList("SELECT version FROM flyway_schema_history ORDER BY installed_rank", String.class)
-                .equals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"))) {
-            throw new IllegalStateException("Current publication schema must contain successful V1 through V21");
+                .equals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"))) {
+            throw new IllegalStateException("Current publication schema must contain successful V1 through V32");
         }
 
         adminJdbc.execute("CREATE ROLE " + APPLICATION_USER + " LOGIN PASSWORD '" + APPLICATION_PASSWORD + "'");
@@ -234,7 +234,7 @@ class PostgresDesignerPublicationLockTest {
                 .isBetween(160000, 169999);
         assertThat(migrationJdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class))
-                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
         assertThat(migrationJdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE type = 'BASELINE'", Integer.class)).isZero();
         SeededModel fixture = seedReadyPendingModel();

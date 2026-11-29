@@ -10,8 +10,10 @@ import {
     isStudioGenerateActionDisabled,
 } from '../features/ai-studio/studioPresentation.js';
 import { getNextStudioInputMode } from '../features/ai-studio/inputMode.js';
-import { getPipelineJobFailureMessage, getPipelineStatusLabel, hasActivePipelineJobs } from '../features/ai-studio/pipelinePresentation.js';
+import { canRetryReferenceGeneration, getPipelineJobFailureMessage, getPipelineStatusLabel, hasActivePipelineJobs } from '../features/ai-studio/pipelinePresentation.js';
 import { hasCompleteReferenceViewSlots } from '../features/ai-studio/projectWorkflowPresentation.js';
+import { getReferenceRevisionEligibility, isLatestApprovedCompleteReference } from '../features/ai-studio/conversationLifecycle.js';
+import { DEFAULT_AUTO_SPLIT_INSTRUCTION, getModelOperationAvailability, getOperationCreditSummary, getOperationRetentionMessage, getOperationStatusLabel, getOperationTypeLabel, getPrintabilityPresentation, validateModelOperationInstructions } from '../features/ai-studio/modelOperationsPresentation.js';
 import {
     clampStudioSidebarWidth,
     DEFAULT_STUDIO_SIDEBAR_WIDTH,
@@ -43,6 +45,56 @@ const StudioButton = forwardRef(function StudioButton({ children, className = ''
     return <button {...props} ref={ref} className={`ai-studio__button ${className}`}>{children}</button>;
 });
 
+function ConversationExitDialog({ open, error, onSave, onDiscard, onContinue, continueButtonRef }) {
+    const onContinueRef = useRef(onContinue);
+    onContinueRef.current = onContinue;
+    useEffect(() => {
+        if (!open) return undefined;
+        const previousFocus = document.activeElement;
+        const focusFrame = window.requestAnimationFrame(() => continueButtonRef?.current?.focus());
+        function handleKeyDown(event) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                onContinueRef.current?.();
+                return;
+            }
+            if (event.key !== 'Tab') return;
+            const dialog = document.querySelector('[data-ai-studio-exit-dialog="true"]');
+            const controls = dialog?.querySelectorAll('button:not(:disabled)') || [];
+            if (!controls.length) return;
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        }
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.cancelAnimationFrame(focusFrame);
+            document.removeEventListener('keydown', handleKeyDown);
+            if (previousFocus?.isConnected) previousFocus.focus();
+        };
+    }, [open, continueButtonRef]);
+
+    if (!open) return null;
+    return <div className="ai-studio__exit-overlay">
+        <section className="ai-studio__exit-dialog" role="dialog" aria-modal="true" aria-labelledby="studio-exit-title" aria-describedby="studio-exit-description" data-ai-studio-exit-dialog="true">
+            <h2 id="studio-exit-title">Rời cuộc trò chuyện?</h2>
+            <p id="studio-exit-description">Các thay đổi chưa được lưu sẽ mất nếu bạn rời đi.</p>
+            {error && <p className="ai-studio__error" role="alert">{error}</p>}
+            <div className="ai-studio__exit-actions">
+                <StudioButton type="button" className="ai-studio__button--primary" onClick={onSave}>Lưu và thoát</StudioButton>
+                <StudioButton type="button" className="ai-studio__button--secondary" onClick={onDiscard}>Không lưu và thoát</StudioButton>
+                <StudioButton ref={continueButtonRef} type="button" className="ai-studio__button--text" onClick={onContinue}>Tiếp tục thiết kế</StudioButton>
+            </div>
+        </section>
+    </div>;
+}
+
 function PipelinePanel({
     state,
     onReload,
@@ -56,7 +108,12 @@ function PipelinePanel({
     onSelectModelVersion,
     workflowCommandState,
     isWorkflowMutationInFlight,
+    shopColorPaletteState,
+    onLoadShopColorPalette,
+    onRunModelOperation,
+    onFinalizeDesign,
     canMutate = false,
+    advancedModelOperationsEnabled = false,
     onGenerateReferences,
     onApproveReferences,
     onGenerateModel,
@@ -64,22 +121,86 @@ function PipelinePanel({
 }) {
     const [referenceFeedback, setReferenceFeedback] = useState('');
     const [referenceRevisionFeedback, setReferenceRevisionFeedback] = useState('');
-    const [referenceRevisionSlot, setReferenceRevisionSlot] = useState('front');
     const [modelFeedback, setModelFeedback] = useState('');
     const [modelRevisionFeedback, setModelRevisionFeedback] = useState('');
+    const [modelTool, setModelTool] = useState('');
+    const [operationInstructions, setOperationInstructions] = useState('');
+    const [splitMode, setSplitMode] = useState('auto');
+    const [styleImage, setStyleImage] = useState(null);
+    const [selectedShopColorId, setSelectedShopColorId] = useState(null);
+    const [styleImageError, setStyleImageError] = useState('');
+    const [confirmOperation, setConfirmOperation] = useState(false);
+    const [confirmFinalize, setConfirmFinalize] = useState(false);
+    const [operationFormError, setOperationFormError] = useState('');
     if (!state || state.phase === 'idle') return null;
     const pipeline = state.pipeline;
     const latestReference = pipeline?.referenceVersions.at(-1);
     const latestModel = pipeline?.modelVersions.at(-1);
+    const isPipelineConfirmed = ['ready', 'empty'].includes(state.phase);
     const selectedReference = pipeline?.referenceVersions.find((version) => version.versionId === selectedReferenceVersionId);
     const selectedModel = pipeline?.modelVersions.find((version) => version.modelVersionId === selectedModelVersionId);
+    const selectedPrintability = getPrintabilityPresentation(selectedModel?.printability, modelArtifactState?.sha256);
+    const terminalPrintability = selectedPrintability.state !== 'CHECKING';
+    const canFinalizeSelected = canMutate && isPipelineConfirmed && selectedModel?.status === 'APPROVED'
+        && selectedModel?.artifactAvailable === true && modelArtifactState?.phase === 'ready' && terminalPrintability;
+    const operationAvailabilityOptions = { hasActiveWork: hasActivePipelineJobs(pipeline) };
+    const canRepair = getModelOperationAvailability('REPAIR', selectedModel, modelArtifactState, selectedPrintability, operationAvailabilityOptions);
+    const canRetexture = getModelOperationAvailability('RETEXTURE', selectedModel, modelArtifactState, selectedPrintability, operationAvailabilityOptions);
+    const canSplit = getModelOperationAvailability('SPLIT', selectedModel, modelArtifactState, selectedPrintability, { ...operationAvailabilityOptions, splitMode, inputMode: pipeline?.inputMode });
+
+    async function handleStyleImage(event) {
+        const file = event.target.files?.[0];
+        setStyleImageError('');
+        setStyleImage(null);
+        if (!file) return;
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 20 * 1024 * 1024) {
+            setStyleImageError('Chọn ảnh PNG, JPEG hoặc WebP tối đa 20 MiB.');
+            event.target.value = '';
+            return;
+        }
+        try {
+            const dataUri = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Invalid image data'));
+                reader.onerror = () => reject(new Error('Unable to read image'));
+                reader.readAsDataURL(file);
+            });
+            setStyleImage({ name: file.name, dataUri });
+        } catch {
+            setStyleImageError('Không đọc được ảnh phong cách.');
+        }
+    }
+
+    function submitPaidOperation() {
+        if (!confirmOperation || !modelTool || isWorkflowMutationInFlight) return;
+        const validationError = validateModelOperationInstructions(modelTool, splitMode, operationInstructions,
+            Boolean(styleImage), Boolean(selectedShopColorId));
+        if (validationError) {
+            setOperationFormError(validationError);
+            setConfirmOperation(false);
+            return;
+        }
+        const options = modelTool === 'SPLIT' ? { mode: splitMode }
+            : modelTool === 'RETEXTURE' && styleImage ? { imageStyleDataUri: styleImage.dataUri }
+                : modelTool === 'RETEXTURE' && selectedShopColorId ? { paletteColorId: selectedShopColorId } : {};
+        onRunModelOperation?.(selectedModel?.modelVersionId, {
+            operationType: modelTool,
+            instructions: modelTool === 'SPLIT' && splitMode === 'auto' && !operationInstructions.trim()
+                ? DEFAULT_AUTO_SPLIT_INSTRUCTION
+                : operationInstructions.trim(),
+            options,
+        });
+        setConfirmOperation(false);
+        setOperationFormError('');
+    }
     const latestJob = pipeline?.jobs.at(-1);
-    const isPipelineConfirmed = ['ready', 'empty'].includes(state.phase);
     const canGenerateReferences = canMutate && isPipelineConfirmed && pipeline
         && (pipeline.projectStatus === 'DRAFT'
-            || pipeline.projectStatus === 'FAILED' && latestJob?.stage === 'REFERENCE_IMAGE' && latestJob.status === 'FAILED');
-    const canReviseReferences = canMutate && isPipelineConfirmed && pipeline?.projectStatus === 'REFERENCES_REVIEW'
-        && latestReference?.status === 'CHANGES_REQUESTED';
+            || canRetryReferenceGeneration(pipeline.projectStatus, latestJob));
+    const selectedReferenceEditEligibility = getReferenceRevisionEligibility(selectedReference, selectedReferenceVersionId);
+    const canReviseReferences = canMutate && isPipelineConfirmed
+        && ['REFERENCES_REVIEW', 'REFERENCES_APPROVED', 'COMPLETED', 'FAILED'].includes(pipeline?.projectStatus)
+        && selectedReferenceEditEligibility.eligible;
     const canApproveReferences = canMutate && isPipelineConfirmed && pipeline?.projectStatus === 'REFERENCES_REVIEW'
         && selectedReference?.versionId === latestReference?.versionId
         && selectedReference?.status === 'READY_FOR_REVIEW'
@@ -88,8 +209,7 @@ function PipelinePanel({
         && referenceViewState?.phase === 'ready'
         && hasCompleteReferenceViewSlots(referenceViewState.items?.filter((item) => item.phase === 'ready').map((item) => item.slot));
     const canGenerateModel = canMutate && isPipelineConfirmed && pipeline
-        && latestReference?.status === 'APPROVED'
-        && hasCompleteReferenceViewSlots(latestReference.availableViews)
+        && isLatestApprovedCompleteReference(pipeline.referenceVersions, selectedReferenceVersionId)
         && (pipeline.projectStatus === 'REFERENCES_APPROVED'
             || pipeline.projectStatus === 'MODEL_REVIEW' && latestModel?.status === 'CHANGES_REQUESTED'
             || pipeline.projectStatus === 'FAILED' && latestJob?.stage === 'MODEL_MESH'
@@ -160,7 +280,9 @@ function PipelinePanel({
                 aria-live="polite"
             >{workflowCommandState.message}</p>}
             {pipeline && <section className="ai-studio__workflow-actions" aria-label="Design Project actions">
-                <section className="ai-studio__pipeline-group" aria-label="Reference review">
+                {pipeline.referenceProviderAvailable === false && <p className="ai-studio__notice" role="status">GPT Image đang tắt hoặc chưa xác minh được trạng thái; ảnh tham chiếu sẽ tiếp tục ở hàng đợi và chưa gửi yêu cầu đến provider.</p>}
+                {pipeline.modelProviderAvailable === false && <p className="ai-studio__notice" role="status">Meshy đang tắt hoặc chưa xác minh được trạng thái; yêu cầu tạo model chưa thể được gửi đến provider.</p>}
+                <section id="studio-reference-workflow" className="ai-studio__pipeline-group" aria-label="Reference review">
                     <h5>Ảnh tham chiếu</h5>
                     {pipeline.referenceVersions.length > 0 && <label className="ai-studio__workflow-field">
                         <span>Phiên bản ảnh</span>
@@ -176,7 +298,7 @@ function PipelinePanel({
                             <figcaption>{item.slot}</figcaption>
                         </figure>)}
                     </div>}
-                    {canGenerateReferences && <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight} onClick={() => onGenerateReferences?.({ viewSlot: null, revisionFeedback: null })}>
+                    {canGenerateReferences && <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight} onClick={() => onGenerateReferences?.({ sourceReferenceVersionId: null, revisionFeedback: null })}>
                         {pipeline.projectStatus === 'FAILED' ? 'Thử lại tạo ảnh tham chiếu' : 'Tạo ảnh tham chiếu'}
                     </StudioButton>}
                     {canApproveReferences && <div className="ai-studio__workflow-form">
@@ -187,17 +309,78 @@ function PipelinePanel({
                         </div>
                     </div>}
                     {canReviseReferences && <div className="ai-studio__workflow-form">
-                        <label className="ai-studio__workflow-field"><span>Góc cần tạo lại</span>
-                            <select aria-label="Góc cần chỉnh sửa" value={referenceRevisionSlot} onChange={event => setReferenceRevisionSlot(event.target.value)}>
-                                {['front', 'left', 'right', 'back'].map(slot => <option key={slot} value={slot}>{slot}</option>)}
-                            </select>
-                        </label>
+                        <p className="ai-studio__helper">Tạo lại toàn bộ bốn ảnh từ Version {selectedReference.versionNumber}; bộ ảnh cũ được giữ nguyên.</p>
                         <label className="ai-studio__workflow-field"><span>Nội dung chỉnh sửa</span><textarea maxLength={2000} value={referenceRevisionFeedback} onChange={event => setReferenceRevisionFeedback(event.target.value)} /></label>
-                        <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight || !referenceRevisionFeedback.trim()} onClick={() => onGenerateReferences?.({ viewSlot: referenceRevisionSlot, revisionFeedback: referenceRevisionFeedback.trim() })}>Tạo revision ảnh</StudioButton>
+                        <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight || !referenceRevisionFeedback.trim()} onClick={() => onGenerateReferences?.({ sourceReferenceVersionId: selectedReference.versionId, revisionFeedback: referenceRevisionFeedback.trim() })}>Tạo bộ bốn ảnh mới</StudioButton>
                     </div>}
                 </section>
                 <section className="ai-studio__pipeline-group" aria-label="Model review">
                     <h5>Model 3D</h5>
+                    {selectedModel && <div id="studio-model-tools" tabIndex={-1} className="ai-studio__model-tools" aria-label="Công cụ hoàn thiện thiết kế">
+                        <section className="ai-studio__printability" aria-live="polite">
+                            <strong>Khả năng in sơ bộ: {selectedPrintability.label}</strong>
+                            <p>Kết quả chỉ áp dụng cho đúng artifact đang tải và không đảm bảo sản phẩm đạt yêu cầu sản xuất.</p>
+                            {selectedModel.printability?.report && selectedPrintability.state !== 'UNAVAILABLE' && <pre>{JSON.stringify(selectedModel.printability.report, null, 2)}</pre>}
+                            {selectedPrintability.state === 'UNAVAILABLE' && selectedModel.printability && <p>Mã lỗi an toàn: {selectedModel.printability.safeErrorCode || 'không có'} · Kết quả chưa khớp SHA-256 artifact hiện tại.</p>}
+                        </section>
+                        <div className="ai-studio__model-tool-buttons">
+                            <StudioButton type="button" className="ai-studio__button--secondary" onClick={() => { setModelTool('REFERENCE_EDIT'); document.getElementById('studio-reference-workflow')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>Chỉnh sửa thiết kế</StudioButton>
+                            {advancedModelOperationsEnabled && <>
+                                <StudioButton type="button" className="ai-studio__button--secondary" disabled={!canRetexture.enabled} title={canRetexture.reason || ''} onClick={() => { setModelTool(modelTool === 'RETEXTURE' ? '' : 'RETEXTURE'); setConfirmOperation(false); if (shopColorPaletteState?.phase === 'idle') onLoadShopColorPalette?.(); }}>Phối màu / texture</StudioButton>
+                                <StudioButton type="button" className="ai-studio__button--secondary" disabled={!canSplit.enabled} title={selectedModel.splitIneligibleReason || canSplit.reason || ''} onClick={() => { setModelTool(modelTool === 'SPLIT' ? '' : 'SPLIT'); setConfirmOperation(false); }}>Tách model</StudioButton>
+                                {selectedPrintability.canRepair && <StudioButton type="button" className="ai-studio__button--secondary" disabled={!canRepair.enabled} onClick={() => { setModelTool(modelTool === 'REPAIR' ? '' : 'REPAIR'); setConfirmOperation(false); }}>Khắc phục vấn đề in</StudioButton>}
+                            </>}
+                        </div>
+                        {modelTool === 'REFERENCE_EDIT' && <p className="ai-studio__notice" role="status">Luồng này tạo revision ảnh tham chiếu rồi dựng model mới; không chỉnh sửa trực tiếp hình học model 3D.</p>}
+                        {advancedModelOperationsEnabled && modelTool === 'RETEXTURE' && <div className="ai-studio__model-tool-form">
+                            <h6>Phối màu / texture</h6>
+                            <p>Thao tác có thể tiêu thụ Meshy credits. Chỉ mở công cụ chưa gửi yêu cầu. Mô tả tối đa 800 ký tự.</p>
+                            <label className="ai-studio__workflow-field"><span>Mô tả phong cách hoặc màu</span><textarea maxLength={800} value={operationInstructions} onChange={(event) => { setOperationInstructions(event.target.value); setOperationFormError(''); }} placeholder="Ví dụ: đổi phần lông ở hai má sang màu kem, giữ nguyên hình dạng." /></label>
+                            <label className="ai-studio__workflow-field"><span>Ảnh phong cách (tùy chọn)</span><input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleStyleImage} /></label>
+                            {styleImage && <p>{styleImage.name} · khi có ảnh, backend dùng ảnh làm style thay cho văn bản.</p>}
+                            {styleImageError && <p className="ai-studio__error" role="alert">{styleImageError}</p>}
+                            <div className="ai-studio__shop-palette">
+                                <span>Màu gợi ý từ bảng màu cửa hàng (chỉ hướng dẫn texture):</span>
+                                {shopColorPaletteState?.phase === 'loading' && <span role="status">Đang tải…</span>}
+                                {shopColorPaletteState?.phase === 'error' && <span role="status">{shopColorPaletteState.message}</span>}
+                                {shopColorPaletteState?.phase === 'ready' && shopColorPaletteState.colors.map((color) => <button type="button" key={color.colorId} aria-pressed={selectedShopColorId === color.colorId} title={`${color.name} ${color.hexCode}`} onClick={() => { setSelectedShopColorId(selectedShopColorId === color.colorId ? null : color.colorId); setOperationFormError(''); }}><i style={{ backgroundColor: color.hexCode }} />{color.name}</button>)}
+                                {selectedShopColorId && <span role="status">Màu cửa hàng đã chọn; Backend sẽ xác minh lại màu trước khi gửi.</span>}
+                                {shopColorPaletteState?.phase === 'ready' && shopColorPaletteState.colors.length === 0 && <span>Không có màu để gợi ý.</span>}
+                                {shopColorPaletteState?.phase === 'idle' && <StudioButton type="button" className="ai-studio__button--text" onClick={onLoadShopColorPalette}>Tải màu gợi ý</StudioButton>}
+                            </div>
+                            {operationFormError && <p className="ai-studio__error" role="alert">{operationFormError}</p>}
+                            <StudioButton type="button" className="ai-studio__button--primary" disabled={!canRetexture.enabled || (!operationInstructions.trim() && !styleImage && !selectedShopColorId)} onClick={() => { const error = validateModelOperationInstructions('RETEXTURE', splitMode, operationInstructions, Boolean(styleImage), Boolean(selectedShopColorId)); setOperationFormError(error || ''); if (!error) setConfirmOperation(true); }}>Tiếp tục để xác nhận chi phí</StudioButton>
+                        </div>}
+                        {advancedModelOperationsEnabled && modelTool === 'SPLIT' && <div className="ai-studio__model-tool-form">
+                            <h6>Tách model thành phần</h6>
+                            <p>{selectedModel.splitEligible ? 'Nguồn Meshy hiện được đánh dấu đủ điều kiện. Khả năng tiếp tục còn phụ thuộc thời hạn lưu task của provider.' : selectedModel.splitIneligibleReason || canSplit.reason}</p>
+                            <label className="ai-studio__workflow-field"><span>Phương thức tách</span><select value={splitMode} onChange={(event) => setSplitMode(event.target.value)}><option value="auto">Tự động</option><option value="by_parts">Theo phần</option><option value="by_color" disabled={!['IMAGE', 'MULTI'].includes(pipeline?.inputMode)}>Theo vùng màu (IMAGE / MULTI)</option></select></label>
+                            {splitMode !== 'auto' && <label className="ai-studio__workflow-field"><span>{splitMode === 'by_color' ? 'Mô tả vùng màu cần tách' : 'Mô tả các phần cần tách'}</span><textarea maxLength={600} value={operationInstructions} onChange={(event) => { setOperationInstructions(event.target.value); setOperationFormError(''); }} placeholder="Ví dụ: tách riêng hai tai và chiếc đuôi." /> <small>{operationInstructions.length}/600 ký tự</small></label>}
+                            {splitMode === 'auto' && <p>Backend sẽ nhận hướng dẫn tự động mặc định; thao tác vẫn cần xác nhận trước khi gửi.</p>}
+                            {operationFormError && <p className="ai-studio__error" role="alert">{operationFormError}</p>}
+                            {selectedModel.partCount != null && <p>Hiện có {selectedModel.partCount} phần: {(selectedModel.parts || []).map((part) => `${part.name} (${part.nodeName})`).join(', ') || 'chưa có tên phần'}.</p>}
+                            <StudioButton type="button" className="ai-studio__button--primary" disabled={!canSplit.enabled} onClick={() => { const error = validateModelOperationInstructions('SPLIT', splitMode, operationInstructions); setOperationFormError(error || ''); if (!error) setConfirmOperation(true); }}>Tiếp tục để xác nhận chi phí</StudioButton>
+                        </div>}
+                        {advancedModelOperationsEnabled && modelTool === 'REPAIR' && <div className="ai-studio__model-tool-form"><h6>Sửa lỗi được phát hiện</h6><p>Yêu cầu khắc phục dựa trên báo cáo sơ bộ của đúng artifact này.</p><StudioButton type="button" className="ai-studio__button--primary" disabled={!canRepair.enabled} onClick={() => setConfirmOperation(true)}>Tiếp tục để xác nhận chi phí</StudioButton></div>}
+                        {advancedModelOperationsEnabled && confirmOperation && ['RETEXTURE', 'SPLIT', 'REPAIR'].includes(modelTool) && <div className="ai-studio__operation-confirm" role="group" aria-label="Xác nhận thao tác có phí">
+                            <p>Yêu cầu {modelTool} có thể tiêu thụ 10 credits. Backend sẽ giữ reservation theo chính sách hiện hành. Không tự gửi lại nếu kết quả không xác định.</p>
+                            <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight || (modelTool === 'RETEXTURE' && !canRetexture.enabled) || (modelTool === 'SPLIT' && !canSplit.enabled) || (modelTool === 'REPAIR' && !canRepair.enabled)} onClick={submitPaidOperation}>Xác nhận và gửi một lần</StudioButton>
+                            <StudioButton type="button" className="ai-studio__button--text" onClick={() => setConfirmOperation(false)}>Hủy</StudioButton>
+                        </div>}
+                        {advancedModelOperationsEnabled && canFinalizeSelected && <div className="ai-studio__final-design">
+                            <p>Phiên bản đã duyệt sẽ được lưu làm thiết kế cuối. Phân tích UNAVAILABLE vẫn cần được xác nhận kèm cảnh báo.</p>
+                            {!confirmFinalize && <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight} onClick={() => setConfirmFinalize(true)}>Chọn làm thiết kế cuối…</StudioButton>}
+                            {confirmFinalize && <div className="ai-studio__operation-confirm" role="group" aria-label="Xác nhận thiết kế cuối">
+                                <p>{selectedPrintability.state === 'UNAVAILABLE' ? 'Cảnh báo: chưa có kết quả phân tích in hợp lệ cho artifact này. Bạn vẫn có thể lưu thiết kế với trạng thái UNAVAILABLE.' : `Trạng thái phân tích: ${selectedPrintability.label}. Kết quả không phải cam kết sản xuất.`}</p>
+                                <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight} onClick={() => { onFinalizeDesign?.(selectedModel.modelVersionId); setConfirmFinalize(false); }}>Xác nhận và lưu thiết kế cuối</StudioButton>
+                                <StudioButton type="button" className="ai-studio__button--text" onClick={() => setConfirmFinalize(false)}>Hủy</StudioButton>
+                            </div>}
+                        </div>}
+                        {pipeline.finalDesign && <p className="ai-studio__notice" role="status">Thiết kế cuối đã lưu: {pipeline.modelVersions.find((version) => version.modelVersionId === pipeline.finalDesign.modelVersionId)?.versionNumber ? `Version ${pipeline.modelVersions.find((version) => version.modelVersionId === pipeline.finalDesign.modelVersionId).versionNumber}` : pipeline.finalDesign.modelVersionId} · Kiểm tra sơ bộ: {pipeline.finalDesign.printabilityState} · SHA-256 {pipeline.finalDesign.artifactSha256}. Không phải xác nhận đủ điều kiện sản xuất; kết quả FAIL hoặc UNAVAILABLE cũng không được xem là đạt.</p>}
+                        {pipeline.operations?.length > 0 && <section className="ai-studio__operation-history" aria-label="Thao tác model">
+                            <h6>Thao tác và trạng thái</h6><ul>{pipeline.operations.map((operation) => <li key={operation.operationId}><strong>{getOperationTypeLabel(operation.operationType)}</strong><span>{getOperationStatusLabel(operation.status, operation.safeErrorCode)}</span><span>{getOperationCreditSummary(operation)}</span>{operation.providerTaskReference && <code>Task {operation.providerTaskReference}</code>}{getOperationRetentionMessage(operation) && <span>{getOperationRetentionMessage(operation)}</span>}{operation.safeErrorCode && <span>Mã lỗi: {operation.safeErrorCode}</span>}</li>)}</ul>
+                        </section>}
+                    </div>}
                     {pipeline.modelVersions.length > 0 && <label className="ai-studio__workflow-field">
                         <span>Phiên bản model</span>
                         <select aria-label="Phiên bản model" value={selectedModel?.modelVersionId || ''} onChange={event => onSelectModelVersion?.(event.target.value)}>
@@ -208,7 +391,7 @@ function PipelinePanel({
                     {['error', 'invalid'].includes(modelArtifactState?.phase) && <p className="ai-studio__error" role="alert">{modelArtifactState.message}</p>}
                     {canGenerateModel && <div className="ai-studio__workflow-form">
                         {latestModel?.status === 'CHANGES_REQUESTED' && <label className="ai-studio__workflow-field"><span>Nội dung chỉnh sửa model</span><textarea maxLength={2000} value={modelRevisionFeedback} onChange={event => setModelRevisionFeedback(event.target.value)} /></label>}
-                        <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight || latestModel?.status === 'CHANGES_REQUESTED' && !modelRevisionFeedback.trim()} onClick={() => onGenerateModel?.(latestReference.versionId, modelRevisionFeedback.trim() || null)}>
+                        <StudioButton type="button" className="ai-studio__button--primary" disabled={isWorkflowMutationInFlight || latestModel?.status === 'CHANGES_REQUESTED' && !modelRevisionFeedback.trim()} onClick={() => onGenerateModel?.(selectedReference.versionId, modelRevisionFeedback.trim() || null)}>
                             {pipeline.projectStatus === 'FAILED' ? 'Thử lại tạo model' : latestModel?.status === 'CHANGES_REQUESTED' ? 'Tạo revision model' : 'Tạo model 3D'}
                         </StudioButton>
                     </div>}
@@ -265,7 +448,12 @@ function ProjectDetailsPanel({
     onSelectModelVersion,
     workflowCommandState,
     isWorkflowMutationInFlight,
+    shopColorPaletteState,
+    onLoadShopColorPalette,
+    onRunModelOperation,
+    onFinalizeDesign,
     canMutate,
+    advancedModelOperationsEnabled = false,
     onGenerateReferences,
     onApproveReferences,
     onGenerateModel,
@@ -300,7 +488,12 @@ function ProjectDetailsPanel({
             onSelectModelVersion={onSelectModelVersion}
             workflowCommandState={workflowCommandState}
             isWorkflowMutationInFlight={isWorkflowMutationInFlight}
+            shopColorPaletteState={shopColorPaletteState}
+            onLoadShopColorPalette={onLoadShopColorPalette}
+            onRunModelOperation={onRunModelOperation}
+            onFinalizeDesign={onFinalizeDesign}
             canMutate={canMutate}
+            advancedModelOperationsEnabled={advancedModelOperationsEnabled}
             onGenerateReferences={onGenerateReferences}
             onApproveReferences={onApproveReferences}
             onGenerateModel={onGenerateModel}
@@ -310,6 +503,7 @@ function ProjectDetailsPanel({
 }
 
 export default function AIStudioWorkspace({
+    advancedModelOperationsEnabled = false,
     inputMode,
     setInputMode,
     productType,
@@ -343,20 +537,25 @@ export default function AIStudioWorkspace({
     requestIndeterminate = false,
     requestConfirmed = false,
     historyItems,
+    legacyHistoryState = { phase: 'idle', message: '' },
+    onRetryLegacyHistory,
     onSelectGeneration,
     projectHistoryState = { phase: 'idle', items: [], page: -1, last: true },
     currentProjectId = '',
     onOpenProject,
     onLoadMoreProjects,
     onRetryProjectHistory,
-    onPrintAction,
     onResetPreview,
-    onSaveProject,
-    canSaveProject = false,
+    onRequestNewConversation,
+    conversationKey = '',
+    conversationLifecycle = 'empty-session',
+    exitGuardOpen = false,
+    exitGuardError = '',
+    exitContinueButtonRef,
+    onSaveAndExit,
+    onDiscardAndExit,
+    onContinueEditing,
     isProjectAuthenticated = false,
-    canRetryProject = false,
-    requiresManualProjectReconciliation = false,
-    projectReconciliationMessage = '',
     authLoading = false,
     isSavingProject = false,
     isPreparingImage = false,
@@ -374,6 +573,10 @@ export default function AIStudioWorkspace({
     onSelectModelVersion,
     workflowCommandState,
     isWorkflowMutationInFlight = false,
+    shopColorPaletteState,
+    onLoadShopColorPalette,
+    onRunModelOperation,
+    onFinalizeDesign,
     onGenerateReferences,
     onApproveReferences,
     onGenerateModel,
@@ -414,17 +617,21 @@ export default function AIStudioWorkspace({
     const {
         isPanelCollapsed: panelCollapsed,
         isMobileDrawerOpen,
-        isChatOpen,
     } = workspacePanelState;
     const [isCompactLayout, setIsCompactLayout] = useState(() => (
         typeof window !== 'undefined' && window.matchMedia('(max-width: 960px)').matches
     ));
     const [selectedMultiView, setSelectedMultiView] = useState('front');
     const [isImageExpanded, setIsImageExpanded] = useState(false);
-    const [chatMode, setChatMode] = useState('direct-3d');
-    const [chatPrompt, setChatPrompt] = useState('');
-    const [chatNotice, setChatNotice] = useState('');
-    const [chatAttachment, setChatAttachment] = useState(null);
+    const previousConversationKeyRef = useRef(conversationKey);
+    useEffect(() => {
+        if (previousConversationKeyRef.current === conversationKey) return;
+        previousConversationKeyRef.current = conversationKey;
+        setSelectedMultiView('front');
+        dispatchWorkspacePanel({ type: 'reset' });
+        setIsImageExpanded(false);
+        setImageZoom(1);
+    }, [conversationKey]);
     const [imageZoom, setImageZoom] = useState(1);
 
     useEffect(() => {
@@ -499,6 +706,12 @@ export default function AIStudioWorkspace({
         pipelineState,
     });
     const isShowingDesignProjectModel = Boolean(designProjectModelViewer);
+    const viewerPipeline = pipelineState?.pipeline;
+    const selectedModelForViewer = viewerPipeline?.modelVersions?.find((version) =>
+        version.modelVersionId === modelArtifactState?.modelVersionId)
+        || viewerPipeline?.modelVersions?.find((version) => version.modelVersionId === selectedModelVersionId)
+        || [...(viewerPipeline?.modelVersions || [])].reverse().find((version) => version.artifactAvailable);
+    const viewerPrintability = getPrintabilityPresentation(selectedModelForViewer?.printability, modelArtifactState?.sha256);
     const canOpenDesignProjectPrintPreparation = isShowingDesignProjectModel
         && modelArtifactState?.phase === 'ready'
         && designProjectPrintReadinessState?.phase === 'ready'
@@ -518,6 +731,7 @@ export default function AIStudioWorkspace({
         mobileDrawerCloseRef.current?.focus();
 
         function handleDrawerKeyDown(event) {
+            if (document.querySelector('[data-ai-studio-exit-dialog="true"]')) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 dispatchWorkspacePanel({ type: 'mobile-close' });
@@ -575,7 +789,6 @@ export default function AIStudioWorkspace({
 
     function chooseInputMode(mode) {
         setInputMode(mode);
-        setChatNotice('');
     }
 
     function handleInputModeKeyDown(event, modeId) {
@@ -597,16 +810,11 @@ export default function AIStudioWorkspace({
         onRemoveMultiView?.(slotId);
     }
 
-    function openEditChat(mode = 'direct-3d') {
-        dispatchWorkspacePanel({ type: 'open-chat' });
-        setChatMode(mode);
-    }
-
-    function closeEditChat() {
-        dispatchWorkspacePanel({ type: 'close-chat' });
-    }
-
     function resetStudioSelections() {
+        if (onRequestNewConversation) {
+            onRequestNewConversation();
+            return;
+        }
         onClearMultiViews?.();
         setSelectedMultiView('front');
         setProductType(null);
@@ -618,15 +826,7 @@ export default function AIStudioWorkspace({
         clearUploadedFile();
         setIsImageExpanded(false);
         setImageZoom(1);
-        setChatPrompt('');
-        setChatAttachment(null);
-        setChatNotice('');
         onResetPreview?.();
-    }
-
-    function submitEditRequest(event) {
-        event.preventDefault();
-        setChatNotice('Tính năng chỉnh sửa chưa khả dụng. Yêu cầu này chưa được gửi và mô hình chưa thay đổi.');
     }
 
     function applySidebarWidth(requestedWidth, persist = false) {
@@ -687,7 +887,7 @@ export default function AIStudioWorkspace({
     const inputReady = hasSelection && (
         inputMode === 'text' ? Boolean(textPrompt.trim())
             : inputMode === 'image' ? Boolean(uploadedImg)
-                : viewSlots.some(slot => multiViews[slot.id])
+        : viewSlots.filter(slot => multiViews[slot.id]?.sha256).length >= 2 && !isPreparingMulti
     );
     const generateActionDisabled = isStudioGenerateActionDisabled({
         inputMode,
@@ -698,7 +898,7 @@ export default function AIStudioWorkspace({
     });
 
     return (
-        <div className={`ai-studio-page ${panelCollapsed ? 'ai-studio-page--panel-collapsed' : ''} ${isCompactLayout ? 'ai-studio-page--compact' : ''} ${isMobileDrawerOpen ? 'ai-studio-page--drawer-open' : ''}`}>
+        <div className={`ai-studio-page ${panelCollapsed ? 'ai-studio-page--panel-collapsed' : ''} ${isCompactLayout ? 'ai-studio-page--compact' : ''} ${isMobileDrawerOpen ? 'ai-studio-page--drawer-open' : ''}`} data-conversation-state={conversationLifecycle}>
             <div className="ai-studio__container">
                 <header className="ai-studio__studio-bar">
                     <div className="ai-studio__studio-heading"><span className="ai-studio__brand-mark"><Icon>view_in_ar</Icon></span><div><p className="ai-studio__eyebrow">Pocket Joy</p><h1>AI Studio</h1></div></div>
@@ -837,29 +1037,17 @@ export default function AIStudioWorkspace({
                                         {availableStyles.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
                                     </select>
                                 </label>
-                                <p className="ai-studio__settings-note">Lưu dự án gửi Product Type{productType === 'keychain' ? ' cùng Keychain Variant' : ''} và Style ID.</p>
+                                <p className="ai-studio__settings-note">Lựa chọn sản phẩm, biến thể và phong cách được lưu cùng Design Project khi bắt đầu tạo bộ ảnh.</p>
                             </section>}
 
                             <div className="ai-studio__submit-block">
-                                <p className="ai-studio__helper">Lưu dự án sẽ lưu ý tưởng và lựa chọn vào Backend; thao tác này chưa tạo ảnh tham chiếu hoặc model 3D.</p>
-                                {['text', 'image', 'multi'].includes(inputMode) ? <StudioButton
-                                    type="button"
-                                    className="ai-studio__button--secondary"
-                                    disabled={!canSaveProject || isSavingProject || isPreparingImage || isPreparingMulti}
-                                    aria-busy={isSavingProject}
-                                    onClick={onSaveProject}
-                                >
-                                    <Icon>save</Icon>{isPreparingImage || isPreparingMulti ? 'Đang chuẩn bị ảnh…' : isSavingProject ? 'Đang lưu dự án…' : canRetryProject ? 'Gửi lại an toàn' : 'Lưu dự án'}
-                                </StudioButton> : <p className="ai-studio__notice" role="status">Chế độ đầu vào hiện tại chưa thể lưu dự án.</p>}
                                 {authLoading && <p className="ai-studio__helper" role="status">Đang kiểm tra phiên đăng nhập…</p>}
-                                {!authLoading && !isProjectAuthenticated && <p className="ai-studio__helper" role="status">Đăng nhập để lưu hoặc đọc dự án riêng tư.</p>}
-                                {projectState?.message && !requiresManualProjectReconciliation && <p className={['error', 'validation-error', 'indeterminate', 'auth-required'].includes(projectState.phase) ? 'ai-studio__error' : 'ai-studio__notice'} role={['error', 'validation-error'].includes(projectState.phase) ? 'alert' : 'status'} aria-live="polite">{projectState.message}</p>}
-                                {requiresManualProjectReconciliation && <p className="ai-studio__notice" role="status">{projectReconciliationMessage}</p>}
-                                {projectState?.phase === 'indeterminate' && !canRetryProject && isProjectAuthenticated && !requiresManualProjectReconciliation && <p className="ai-studio__helper" role="status">Khôi phục đúng sản phẩm, phong cách, mô tả và ảnh của lần lưu trước để gửi lại cùng khóa idempotency.</p>}
-                                {projectState?.projectId && projectState.phase === 'error' && canSaveProject && <StudioButton type="button" className="ai-studio__button--text" onClick={onReloadProject}>Đọc lại dự án</StudioButton>}
-                                {inputMode === 'multi' && <p id="studio-multi-view-notice" className="ai-studio__notice" role="status">Lưu dự án gửi từ 2 đến 8 ảnh MULTI lên Design Project API. Generate Model chưa hỗ trợ đầu vào MULTI trên legacy Generation API. Lưu dự án không tạo ảnh tham chiếu AI hoặc GLB.</p>}
-                                <StudioButton type="button" className="ai-studio__button--primary ai-studio__generate-button" disabled={generateActionDisabled} aria-describedby={inputMode === 'multi' && !activeJobId ? 'studio-multi-view-notice' : undefined} onClick={onGenerate}>
-                                    <Icon>auto_awesome</Icon>{isGenerating ? 'Đang xử lý…' : activeJobId ? 'Theo dõi mô hình' : requestIndeterminate && inputMode !== 'multi' ? 'Gửi lại an toàn' : inputMode === 'multi' ? 'Tạo model chưa khả dụng' : 'Generate Model'}
+                                {!authLoading && !isProjectAuthenticated && <p className="ai-studio__helper" role="status">Đăng nhập để tạo Design Project riêng tư và xem lịch sử.</p>}
+                                {projectState?.message && <p className={['error', 'validation-error', 'indeterminate', 'auth-required', 'conflict'].includes(projectState.phase) ? 'ai-studio__error' : 'ai-studio__notice'} role={['error', 'validation-error', 'conflict'].includes(projectState.phase) ? 'alert' : 'status'} aria-live="polite">{projectState.message}</p>}
+                                {projectState?.projectId && projectState.phase === 'error' && <StudioButton type="button" className="ai-studio__button--text" onClick={onReloadProject}>Đọc lại dự án</StudioButton>}
+                                {inputMode === 'multi' && <p id="studio-multi-view-notice" className="ai-studio__helper" role="status">Chọn tối thiểu hai ảnh góc nhìn. Design Project sẽ lưu chúng trước khi gửi yêu cầu tạo bộ ảnh tham chiếu.</p>}
+                                <StudioButton type="button" className="ai-studio__button--primary ai-studio__generate-button" disabled={generateActionDisabled || isSavingProject || isPreparingImage || isPreparingMulti} aria-describedby={inputMode === 'multi' ? 'studio-multi-view-notice' : undefined} onClick={onGenerate}>
+                                    <Icon>auto_awesome</Icon>{isSavingProject ? 'Đang chuẩn bị Design Project…' : isPreparingImage || isPreparingMulti ? 'Đang chuẩn bị ảnh…' : 'Tạo bộ ảnh tham chiếu'}
                                 </StudioButton>
                             </div>
                     </section>
@@ -902,7 +1090,16 @@ export default function AIStudioWorkspace({
                                 <div className="ai-studio__stage-toolbar">
                                 <span>{isShowingDesignProjectModel ? 'Model của Design Project' : isGenerated ? 'Mô hình 3D' : inputMode === 'multi' ? `Góc ${viewSlots.find(slot => slot.id === selectedMultiView)?.label || 'Trước'}` : 'Ảnh 2D'}</span>
                                 <span className="ai-studio__backend-state">{isShowingDesignProjectModel ? 'Artifact đã xác minh từ Backend' : isGenerated ? 'Đã xác nhận bởi Backend' : activeJobId ? 'Đang được Backend xử lý' : 'Chưa có kết quả được xác nhận'}</span>
+                                {isShowingDesignProjectModel && selectedModelForViewer && <span
+                                    className="ai-studio__viewer-printability"
+                                    title="Kiểm tra sơ bộ, không phải xác nhận đủ điều kiện sản xuất."
+                                    aria-live="polite"
+                                >Khả năng in sơ bộ: {viewerPrintability.label}</span>}
                             </div>
+                            {isShowingDesignProjectModel && <div className="ai-studio__viewer-tools" role="group" aria-label="Công cụ model đã lưu">
+                                <StudioButton type="button" className="ai-studio__button--secondary" onClick={() => document.getElementById('studio-reference-workflow')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>Chỉnh sửa thiết kế qua ảnh tham chiếu</StudioButton>
+                                <StudioButton type="button" className="ai-studio__button--secondary" onClick={() => document.getElementById('studio-model-tools')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>Phối màu, tách hoặc kiểm tra in</StudioButton>
+                            </div>}
                             {(genError || genStatus) && <div className={`ai-studio__stage-status ${genError ? 'is-error' : ''}`}>
                                 {genError && <p role="alert">{genError}</p>}
                                 {!genError && genStatus && <p role="status">{genStatus}</p>}
@@ -949,35 +1146,7 @@ export default function AIStudioWorkspace({
                                 </div>
                             </div>}
 
-                            {isGenerated && !isShowingDesignProjectModel && <div className="ai-studio__model-actions">
-                                <StudioButton type="button" className="ai-studio__button--secondary" onClick={() => openEditChat('direct-3d')}>Chỉnh sửa</StudioButton>
-                                <StudioButton type="button" className="ai-studio__button--primary" onClick={onPrintAction}>Tiến tới đánh giá in</StudioButton>
-                            </div>}
-
-                            {!isGenerated && inputMode === 'image' && uploadedImg && <div className="ai-studio__model-actions">
-                                <StudioButton type="button" className="ai-studio__button--secondary" onClick={() => openEditChat('image-then-3d')}>Chỉnh sửa ảnh</StudioButton>
-                            </div>}
-
-                            {!isGenerated && inputMode === 'multi' && previewImage && <div className="ai-studio__model-actions"><p className="ai-studio__notice">Tạo model từ nhiều ảnh chưa được hỗ trợ bởi API hiện tại.</p></div>}
                         </div>
-
-                        {isChatOpen && <section className="ai-studio__chat" aria-label="Chỉnh sửa bằng hội thoại">
-                            <header><div><p className="ai-studio__eyebrow">Không gian chỉnh sửa</p><h2>Trao đổi về thiết kế</h2></div><StudioButton type="button" className="ai-studio__icon-button" onClick={closeEditChat} aria-label="Đóng khung chỉnh sửa"><Icon>close</Icon></StudioButton></header>
-                            {isGenerated && <div className="ai-studio__chat-modes" role="group" aria-label="Cách chỉnh sửa">
-                                <button type="button" aria-pressed={chatMode === 'direct-3d'} onClick={() => setChatMode('direct-3d')}>Chỉnh trực tiếp 3D</button>
-                                <button type="button" aria-pressed={chatMode === 'image-then-3d'} onClick={() => setChatMode('image-then-3d')}>Chỉnh ảnh 2D rồi tạo lại 3D</button>
-                            </div>}
-                            <div className="ai-studio__chat-empty"><strong>Chỉnh sửa chưa khả dụng.</strong> API chỉnh sửa chưa được tích hợp; nội dung và ảnh đính kèm chưa được gửi đi, mô hình không thay đổi.</div>
-                            <form onSubmit={submitEditRequest}>
-                                <textarea value={chatPrompt} onChange={event => setChatPrompt(event.target.value)} placeholder="Mô tả thay đổi bạn muốn…" aria-label="Yêu cầu chỉnh sửa" />
-                                <div className="ai-studio__chat-actions">
-                                    <label className="ai-studio__attach-button"><Icon>attach_file</Icon><span>Đính kèm ảnh</span><input type="file" accept="image/*" onChange={event => setChatAttachment(event.target.files?.[0] || null)} /></label>
-                                    {chatAttachment && <span className="ai-studio__attachment-name">{chatAttachment.name}</span>}
-                                    <StudioButton type="submit" className="ai-studio__button--primary" disabled={!chatPrompt.trim() && !chatAttachment}><Icon>send</Icon>Gửi yêu cầu</StudioButton>
-                                </div>
-                            </form>
-                            {chatNotice && <p className="ai-studio__notice" role="status">{chatNotice}</p>}
-                        </section>}
                     </section>
                     <aside className="ai-studio__history-panel" aria-label="Generation History">
                         <div className="ai-studio__history-panel-heading"><div><p className="ai-studio__eyebrow">Tài khoản của bạn</p><h2>Generation History</h2></div><Icon>history</Icon></div>
@@ -1027,7 +1196,12 @@ export default function AIStudioWorkspace({
                                             onSelectModelVersion={onSelectModelVersion}
                                             workflowCommandState={workflowCommandState}
                                             isWorkflowMutationInFlight={isWorkflowMutationInFlight}
+                                            shopColorPaletteState={shopColorPaletteState}
+                                            onLoadShopColorPalette={onLoadShopColorPalette}
+                                            onRunModelOperation={onRunModelOperation}
+                                            onFinalizeDesign={onFinalizeDesign}
                                             canMutate={isProjectAuthenticated}
+                                            advancedModelOperationsEnabled={advancedModelOperationsEnabled}
                                             onGenerateReferences={onGenerateReferences}
                                             onApproveReferences={onApproveReferences}
                                             onGenerateModel={onGenerateModel}
@@ -1054,7 +1228,12 @@ export default function AIStudioWorkspace({
                                     onSelectModelVersion={onSelectModelVersion}
                                     workflowCommandState={workflowCommandState}
                                     isWorkflowMutationInFlight={isWorkflowMutationInFlight}
+                                    shopColorPaletteState={shopColorPaletteState}
+                                    onLoadShopColorPalette={onLoadShopColorPalette}
+                                    onRunModelOperation={onRunModelOperation}
+                                    onFinalizeDesign={onFinalizeDesign}
                                     canMutate={isProjectAuthenticated}
+                                    advancedModelOperationsEnabled={advancedModelOperationsEnabled}
                                     onGenerateReferences={onGenerateReferences}
                                     onApproveReferences={onApproveReferences}
                                     onGenerateModel={onGenerateModel}
@@ -1074,7 +1253,11 @@ export default function AIStudioWorkspace({
                         </section>
                         <section className="ai-studio__legacy-history" aria-label="Legacy Generation History">
                             <h3>Mô hình tạo theo lịch sử generation cũ</h3>
-                        {historyItems.length === 0 ? <p className="ai-studio__history-empty">Chưa có mô hình hoàn tất trong tài khoản này.</p> : <div className="ai-studio__history-list">
+                        {legacyHistoryState.phase === 'loading' && <p className="ai-studio__helper" role="status">{legacyHistoryState.message}</p>}
+                        {legacyHistoryState.phase === 'auth-required' && <p className="ai-studio__helper" role="status">{legacyHistoryState.message}</p>}
+                        {legacyHistoryState.phase === 'error' && <div className="ai-studio__history-error"><p className="ai-studio__error" role="alert">{legacyHistoryState.message}</p><StudioButton type="button" className="ai-studio__button--text" onClick={onRetryLegacyHistory}>Thử tải lại lịch sử cũ</StudioButton></div>}
+                        {legacyHistoryState.phase === 'ready' && historyItems.length === 0 && <p className="ai-studio__history-empty">Chưa có mô hình hoàn tất trong tài khoản này.</p>}
+                        {legacyHistoryState.phase === 'ready' && historyItems.length > 0 && <div className="ai-studio__history-list">
                             {historyItems.map(item => <button type="button" key={item.id || item.modelUrl} onClick={() => onSelectGeneration(item)} aria-current={selectedGeneration?.id === item.id ? 'true' : undefined}>
                                 {item.img ? <img src={item.img} alt="" /> : <span className="ai-studio__history-model-icon"><Icon>view_in_ar</Icon></span>}
                                 <span>{item.title || 'Mô hình đã tạo'}</span>
@@ -1089,6 +1272,14 @@ export default function AIStudioWorkspace({
                     <img src={previewImage} alt="Ảnh tham chiếu phóng to" onClick={event => event.stopPropagation()} />
                 </div>}
             </div>
+            <ConversationExitDialog
+                open={exitGuardOpen}
+                error={exitGuardError}
+                onSave={onSaveAndExit}
+                onDiscard={onDiscardAndExit}
+                onContinue={onContinueEditing}
+                continueButtonRef={exitContinueButtonRef}
+            />
         </div>
     );
 }

@@ -69,6 +69,7 @@ class DesignProjectHistoryHttpIntegrationTest {
     @Autowired private UserRepository users;
     @Autowired private DesignProjectRepository projects;
     @Autowired private DesignProjectInputRepository inputs;
+    @Autowired private DesignConversationRevisionRepository conversationRevisions;
     @Autowired private DesignReferenceSetRepository referenceSets;
     @Autowired private DesignReferenceSetVersionRepository referenceVersions;
     @Autowired private DesignReferenceImageVersionRepository imageVersions;
@@ -270,6 +271,22 @@ class DesignProjectHistoryHttpIntegrationTest {
     }
 
     @Test
+    void legacyDetailReportsOnlyTheProjectsOwnCurrentWork() throws Exception {
+        UUID id = projectA.project().getId();
+        jdbc.update("update design_pipeline_jobs set status='PENDING' where project_id=?", projectB.project().getId());
+        mvc.perform(get("/api/ai-studio/projects/{id}",id).with(authenticate(ownerA)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activeWork").value(false))
+                .andExpect(jsonPath("$.originalIdea").value("idea-a"));
+        jdbc.update("update design_pipeline_jobs set status='PENDING' where project_id=?", id);
+        mvc.perform(get("/api/ai-studio/projects/{id}/conversation",id).with(authenticate(ownerA)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activeWork").value(true));
+        jdbc.update("update design_pipeline_jobs set status='PROCESSING' where project_id=?", id);
+        mvc.perform(get("/api/ai-studio/projects/{id}/conversation",id).with(authenticate(ownerA)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activeWork").value(true))
+                .andExpect(jsonPath("$.historyVisible").value(true)).andExpect(jsonPath("$.savedRevision").value(1));
+    }
+
+    @Test
     void historyIsOwnerScopedPagedAndRejectsOversizedPage() throws Exception {
         var latestVersions = addDuplicateHistoryRows(ownerA, projectA);
         var response = mvc.perform(get("/api/ai-studio/projects?page=0&size=20").with(authenticate(ownerA)))
@@ -293,6 +310,32 @@ class DesignProjectHistoryHttpIntegrationTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DESIGN_INVALID_PAGINATION"));
         mvc.perform(get("/api/ai-studio/projects?page=0&size=20"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void historyUsesPersistedProjectSnapshotWhenConversationHasNoVisibleRevision() throws Exception {
+        jdbc.update("""
+                INSERT INTO design_conversation_states(project_id, owner_user_id, revision, working_revision, saved_revision)
+                VALUES (?, ?, 2, NULL, NULL)
+                ON CONFLICT (project_id) DO UPDATE
+                  SET revision=2, working_revision=NULL, saved_revision=NULL
+                """, projectA.project().getId(), ownerA.getId());
+        entityManager.clear();
+
+        mvc.perform(get("/api/ai-studio/projects?page=0&size=20").with(authenticate(ownerA)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].projectId").value(projectA.project().getId().toString()))
+                .andExpect(jsonPath("$.content[0].productType").value("figure"))
+                .andExpect(jsonPath("$.content[0].styleId").value("cute"))
+                .andExpect(jsonPath("$.content[0].inputMode").value("image"))
+                .andExpect(jsonPath("$.content[0].originalIdea").value("idea-a"))
+                .andExpect(jsonPath("$.content[0].latestModelVersionId").value(projectA.model().getId().toString()));
+
+        mvc.perform(get("/api/ai-studio/projects?page=0&size=20").with(authenticate(ownerB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].projectId").value(projectB.project().getId().toString()));
     }
 
     @Test
@@ -333,8 +376,15 @@ class DesignProjectHistoryHttpIntegrationTest {
 
         mvc.perform(get("/api/ai-studio/projects/{id}", projectA.project().getId()).with(authenticate(ownerA)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.projectId").value(projectA.project().getId().toString()));
+        long jobCountBeforePipelineRead = jobs.count();
         mvc.perform(get("/api/ai-studio/projects/{id}/pipeline", projectA.project().getId()).with(authenticate(ownerA)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.projectId").value(projectA.project().getId().toString()));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.projectId").value(projectA.project().getId().toString()))
+                .andExpect(jsonPath("$.modelVersions[0].modelVersionId").value(projectA.model().getId().toString()))
+                .andExpect(jsonPath("$.modelVersions[0].status").value("READY_FOR_REVIEW"))
+                .andExpect(jsonPath("$.modelVersions[0].artifactAvailable").value(true))
+                .andExpect(jsonPath("$.modelVersions[0].printability.state").value("UNAVAILABLE"));
+        assertThat(jobs.count()).isEqualTo(jobCountBeforePipelineRead);
         mvc.perform(get("/api/ai-studio/projects/{projectId}/references/{versionId}/views/front",
                         projectA.project().getId(), projectA.reference().getId()).with(authenticate(ownerA)))
                 .andExpect(status().isOk());
@@ -413,9 +463,15 @@ class DesignProjectHistoryHttpIntegrationTest {
         UUID setId = UUID.randomUUID();
         DesignReferenceSet set = new DesignReferenceSet(); set.setId(setId); set.setProjectId(projectId);
         set.setOwnerUserId(owner.getId()); referenceSets.saveAndFlush(set);
+        DesignConversationRevision source = new DesignConversationRevision();
+        source.setId(UUID.randomUUID()); source.setProjectId(projectId); source.setOwnerUserId(owner.getId());
+        source.setRevisionNo(1); source.setProductType("figure"); source.setStyleId("cute"); source.setInputMode("image");
+        source.setNormalizedPrompt("normalized"); source.setPromptProfileVersion("v1");
+        source.setRequestFingerprint("a".repeat(64)); conversationRevisions.saveAndFlush(source);
         DesignReferenceSetVersion reference = new DesignReferenceSetVersion(); reference.setId(UUID.randomUUID());
         reference.setReferenceSetId(setId); reference.setProjectId(projectId); reference.setOwnerUserId(owner.getId());
         reference.setVersionNumber(1); reference.setStatus(DesignVersionStatus.CHANGES_REQUESTED);
+        reference.setConversationRevisionId(source.getId());
         reference.setNormalizedPrompt("normalized ref"); reference.setPromptProfileVersion("v1");
         reference.setRevisionFeedback("revise front"); reference = referenceVersions.saveAndFlush(reference);
         DesignReferenceImageVersion image = new DesignReferenceImageVersion(); image.setId(UUID.randomUUID());
@@ -447,6 +503,7 @@ class DesignProjectHistoryHttpIntegrationTest {
 
         DesignPipelineJob job = new DesignPipelineJob(); job.setId(UUID.randomUUID()); job.setProjectId(projectId);
         job.setOwnerUserId(owner.getId()); job.setStage(DesignStage.MODEL_MESH); job.setStatus(DesignPipelineJobStatus.COMPLETED);
+        job.setConversationRevisionId(source.getId()); job.setReferenceVersionId(reference.getId());
         job.setModelVersionId(model.getId()); job.setIdempotencyKey("job-" + suffix); job.setRequestFingerprint("1".repeat(64));
         job.setProviderTaskRef("provider-secret"); job.setAttemptCount(1); jobs.saveAndFlush(job);
         return new Fixture(project, reference, image, model);
@@ -457,6 +514,7 @@ class DesignProjectHistoryHttpIntegrationTest {
         nextReference.setId(UUID.randomUUID()); nextReference.setReferenceSetId(fixture.reference().getReferenceSetId());
         nextReference.setProjectId(fixture.project().getId()); nextReference.setOwnerUserId(owner.getId());
         nextReference.setVersionNumber(2); nextReference.setStatus(DesignVersionStatus.FAILED);
+        nextReference.setConversationRevisionId(fixture.reference().getConversationRevisionId());
         nextReference.setNormalizedPrompt("normalized ref v2"); nextReference.setPromptProfileVersion("v1");
         referenceVersions.saveAndFlush(nextReference);
 
@@ -469,6 +527,7 @@ class DesignProjectHistoryHttpIntegrationTest {
         DesignPipelineJob retry = new DesignPipelineJob(); retry.setId(UUID.randomUUID());
         retry.setProjectId(fixture.project().getId()); retry.setOwnerUserId(owner.getId());
         retry.setStage(DesignStage.REFERENCE_IMAGE); retry.setStatus(DesignPipelineJobStatus.FAILED);
+        retry.setConversationRevisionId(nextReference.getConversationRevisionId());
         retry.setReferenceVersionId(nextReference.getId()); retry.setIdempotencyKey("history-retry-" + UUID.randomUUID());
         retry.setRequestFingerprint("2".repeat(64)); retry.setAttemptCount(2); jobs.saveAndFlush(retry);
         return new LatestVersions(nextReference.getId(), nextModel.getId());

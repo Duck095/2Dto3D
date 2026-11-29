@@ -283,8 +283,8 @@ class PostgresBackupRestoreRehearsalTest {
         JdbcTemplate bootstrap = new JdbcTemplate(sourceDataSource);
         PostgresTestRoleProvisioning.grantSnapshotReferencePrivileges(bootstrap);
         Flyway currentSchema = flyway(sourceDataSource).load();
-        if (currentSchema.migrate().migrationsExecuted != 7) {
-            throw new IllegalStateException("Current rehearsal schema must apply V15 through V21");
+        if (currentSchema.migrate().migrationsExecuted != 18) {
+            throw new IllegalStateException("Current rehearsal schema must apply V15 through V32");
         }
         currentSchema.validate();
     }
@@ -617,6 +617,10 @@ class PostgresBackupRestoreRehearsalTest {
         String pipelinePrefix = "INDEX|design_pipeline_jobs|ix_design_pipeline_jobs_claim|";
         String pipelineExpected = "CREATEINDEXix_design_pipeline_jobs_claimONpublic.design_pipeline_jobs"
                 + "USINGbtreestatus,next_attempt_at,lease_until,created_atWHEREstatus=ANYARRAY['PENDING','PROCESSING']";
+        String operationPrefix = "INDEX|design_pipeline_jobs|ix_design_pipeline_operation_admin|";
+        String operationExpected = "CREATEINDEXix_design_pipeline_operation_admin"
+                + "ONpublic.design_pipeline_jobsUSINGbtreestage,status,created_atDESC"
+                + "WHEREstage=ANYARRAY['ANALYZE_PRINTABILITY','RETEXTURE','SPLIT','REPAIR']";
         List<String> normalized = new ArrayList<>(descriptors.size());
         for (String descriptor : descriptors) {
             if (descriptor.startsWith(paymentPrefix)) {
@@ -647,6 +651,20 @@ class PostgresBackupRestoreRehearsalTest {
                 normalized.add(pipelinePrefix + pipelineExpected);
                 continue;
             }
+            if (descriptor.startsWith(operationPrefix)) {
+                String definition = descriptor.substring(operationPrefix.length());
+                String canonical = definition.replaceAll("\\s+", "")
+                        .replace("::charactervarying", "")
+                        .replace("::text[]", "")
+                        .replace("::text", "")
+                        .replace("(", "")
+                        .replace(")", "");
+                if (!operationExpected.equals(canonical)) {
+                    throw new IllegalStateException("Design pipeline operation index contract changed: " + definition);
+                }
+                normalized.add(operationPrefix + operationExpected);
+                continue;
+            }
             if (!descriptor.startsWith(prefix)) {
                 normalized.add(descriptor);
                 continue;
@@ -668,6 +686,9 @@ class PostgresBackupRestoreRehearsalTest {
         }
         if (normalized.stream().noneMatch(value -> value.startsWith(pipelinePrefix))) {
             throw new IllegalStateException("Design pipeline claim index is missing from backup rehearsal");
+        }
+        if (normalized.stream().noneMatch(value -> value.startsWith(operationPrefix))) {
+            throw new IllegalStateException("Design pipeline operation index is missing from backup rehearsal");
         }
         return List.copyOf(normalized);
     }
@@ -1047,8 +1068,8 @@ class PostgresBackupRestoreRehearsalTest {
         List<String> versions = jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history ORDER BY installed_rank", String.class);
         if (baselines == null || baselines != 0
-                || !versions.equals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"))) {
-            throw new IllegalStateException("Restored Flyway history must contain successful V1 through V21 only");
+                || !versions.equals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"))) {
+            throw new IllegalStateException("Restored Flyway history must contain successful V1 through V32 only");
         }
     }
 
@@ -1063,7 +1084,8 @@ class PostgresBackupRestoreRehearsalTest {
         if (owners.isEmpty() || owners.stream().anyMatch(owner ->
                 !MIGRATION_USER.equals(owner) && !"payos_trust_owner".equals(owner)
                         && !"admin3d_owner".equals(owner) && !"admin3d_lock_owner".equals(owner)
-                        && !"admin3d_command_owner".equals(owner))) {
+                        && !"admin3d_command_owner".equals(owner)
+                        && !"ai_provider_control_owner".equals(owner))) {
             throw new IllegalStateException("Unexpected owner on restored table, index or sequence");
         }
         String databaseOwner = queryStrings(dataSource, """
@@ -1206,7 +1228,7 @@ class PostgresBackupRestoreRehearsalTest {
     @Test
     void restoredApplicationRoleCanReadAndUseCrudWithoutChangingFlywayOrSchemaPrivileges() {
         assertThat(applicationJdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history", Integer.class))
-                .isEqualTo(21);
+                .isEqualTo(32);
         String colorName = "R-" + UUID.randomUUID();
         Integer generatedId = applicationJdbc.queryForObject(
                 "INSERT INTO colors (name, hex_code) VALUES (?, '#654321') RETURNING color_id",

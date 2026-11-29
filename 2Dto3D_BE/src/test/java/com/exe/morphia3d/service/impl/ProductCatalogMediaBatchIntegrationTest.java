@@ -82,7 +82,7 @@ class ProductCatalogMediaBatchIntegrationTest {
         assertThat(detail.images()).hasSize(2);
         assertThat(detail.images()).extracting(image -> image.url())
                 .allSatisfy(url -> assertThat(url).startsWith("https://res.cloudinary.com/test-cloud/image/upload/v1/"));
-        assertThat(detail.model3dUrl()).startsWith("https://res.cloudinary.com/test-cloud/raw/upload/v1/");
+        assertThat(detail.model3dUrl()).isEqualTo("/api/products/" + detail.id() + "/model3d");
         long detailQueryCount = statistics.getPrepareStatementCount();
         assertThat(detailQueryCount)
                 .as("cold product row, model media, image batch, parts, and mesh appearance queries")
@@ -94,11 +94,13 @@ class ProductCatalogMediaBatchIntegrationTest {
         String suffix = kind == MediaKind.MODEL_3D ? ".glb" : "";
         MediaAsset asset = assets.saveAndFlush(MediaAsset.builder().operationId(operationId).mediaKind(kind)
                 .provider(MediaProvider.CLOUDINARY).cloudName("test-cloud").providerAssetId("asset-" + UUID.randomUUID())
-                .publicId("pending/" + UUID.randomUUID()).resourceType(resourceType).deliveryType("upload")
+                .publicId("pending/" + UUID.randomUUID()).resourceType(resourceType)
+                .deliveryType(kind == MediaKind.MODEL_3D ? "authenticated" : "upload")
                 .format(format).byteCount(10L).providerVersion(1L).state(MediaAssetState.ATTACHED).build());
         asset.setPublicId("product-media/" + folder + "/" + operationId + "/" + asset.getId() + suffix);
         String urlId = asset.getPublicId() + (kind == MediaKind.IMAGE ? "." + format : "");
-        asset.setSecureUrl("https://res.cloudinary.com/test-cloud/" + resourceType + "/upload/v1/" + urlId);
+        asset.setSecureUrl("https://res.cloudinary.com/test-cloud/" + resourceType
+                + (kind == MediaKind.MODEL_3D ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/") + urlId);
         return assets.saveAndFlush(asset);
     }
 }

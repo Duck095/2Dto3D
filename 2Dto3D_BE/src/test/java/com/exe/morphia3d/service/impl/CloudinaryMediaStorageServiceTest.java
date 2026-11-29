@@ -19,6 +19,8 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.File;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -30,6 +32,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -63,7 +66,11 @@ class CloudinaryMediaStorageServiceTest {
         ValidatedMedia media = validated(MediaKind.IMAGE, "png", new byte[]{1, 2, 3});
         Map<String, Object> response = providerResponse(intent, "image", "upload", "png", 3L,
                 secureUrl(intent, "image", "upload", "png"));
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(response);
+        when(uploader.upload(any(File.class), any(Map.class))).thenAnswer(invocation -> {
+            File stagedFile = invocation.getArgument(0);
+            assertThat(Files.readAllBytes(stagedFile.toPath())).containsExactly(1, 2, 3);
+            return response;
+        });
 
         MediaUploadResult result = storage.upload(intent, media);
 
@@ -87,7 +94,8 @@ class CloudinaryMediaStorageServiceTest {
                 .containsEntry("connect_timeout", 5_000)
                 .containsEntry("timeout", 60_000)
                 .containsEntry("connection_request_timeout", 5_000);
-        assertThat(uploadedObject()).isInstanceOf(InputStream.class);
+        assertThat(uploadedObject()).isInstanceOf(File.class);
+        assertThat((File) uploadedObject()).doesNotExist();
         assertThat(options).doesNotContainKey("asset_folder").doesNotContainKey("folder");
     }
 
@@ -95,9 +103,9 @@ class CloudinaryMediaStorageServiceTest {
     void uploadsGlbWithRawTypeAndGlbPublicId() throws Exception {
         MediaUploadIntent intent = intent(MediaKind.MODEL_3D);
         ValidatedMedia media = validated(MediaKind.MODEL_3D, "glb", new byte[12]);
-        Map<String, Object> response = providerResponse(intent, "raw", "upload", "glb", 12L,
-                secureUrl(intent, "raw", "upload", "glb"));
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(response);
+        Map<String, Object> response = providerResponse(intent, "raw", "authenticated", "glb", 12L,
+                secureUrl(intent, "raw", "authenticated", "glb"));
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(response);
 
         MediaUploadResult result = storage.upload(intent, media);
 
@@ -105,17 +113,33 @@ class CloudinaryMediaStorageServiceTest {
         assertThat(result.publicId()).endsWith(".glb");
         assertThat(result.resourceType()).isEqualTo("raw");
         assertThat(uploadOptions()).containsEntry("resource_type", "raw")
-                .containsEntry("type", "upload")
+                .containsEntry("type", "authenticated")
                 .doesNotContainKey("asset_folder")
                 .doesNotContainKey("folder");
-        assertThat(uploadedObject()).isInstanceOf(InputStream.class);
+        assertThat(uploadedObject()).isInstanceOf(File.class);
+        assertThat(((File) uploadedObject()).getName()).endsWith(".glb");
+        assertThat((File) uploadedObject()).doesNotExist();
+    }
+
+    @Test
+    void acceptsMissingRawGlbFormatWhenBackendGeneratedIdAndValidatedMediaAgree() throws Exception {
+        MediaUploadIntent intent = intent(MediaKind.MODEL_3D);
+        ValidatedMedia media = validated(MediaKind.MODEL_3D, "glb", new byte[12]);
+        Map<String, Object> response = providerResponse(intent, "raw", "authenticated", "glb", 12L,
+                secureUrl(intent, "raw", "authenticated", "glb"));
+        response.remove("format");
+
+        MediaUploadResult result = uploadWith(intent, media, response);
+
+        assertThat(result.format()).isEqualTo("glb");
+        assertThat(result.publicId()).isEqualTo(intent.publicId());
     }
 
     @Test
     void uploadsThreeMfAsAuthenticatedRawAssetUnderPrintFiles() throws Exception {
         MediaUploadIntent intent = intent(MediaKind.PRINT_3MF);
         ValidatedMedia media = validated(MediaKind.PRINT_3MF, "3mf", new byte[]{1, 2, 3});
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(providerResponse(intent,
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(providerResponse(intent,
                 "raw", "authenticated", "3mf", 3L, secureUrl(intent, "raw", "authenticated", "3mf")));
 
         MediaUploadResult result = storage.upload(intent, media);
@@ -126,13 +150,42 @@ class CloudinaryMediaStorageServiceTest {
         assertThat(uploadOptions()).containsEntry("public_id", intent.publicId())
                 .containsEntry("resource_type", "raw")
                 .containsEntry("type", "authenticated");
+        assertThat(((File) uploadedObject()).getName()).endsWith(".3mf");
+    }
+
+    @Test
+    void acceptsMissingRaw3mfFormatOnlyWithBackendIdentityAndSignedAuthenticatedUrl() throws Exception {
+        MediaUploadIntent intent = intent(MediaKind.PRINT_3MF);
+        ValidatedMedia media = validated(MediaKind.PRINT_3MF, "3mf", new byte[]{1, 2, 3});
+        Map<String, Object> response = providerResponse(intent, "raw", "authenticated", "3mf", 3L,
+                secureUrl(intent, "raw", "authenticated", "3mf"));
+        response.remove("format");
+
+        MediaUploadResult result = uploadWith(intent, media, response);
+
+        assertThat(result.format()).isEqualTo("3mf");
+        assertThat(result.publicId()).isEqualTo(intent.publicId());
+        assertThat(result.secureUrl()).contains("/s--");
+    }
+
+    @Test
+    void rejectsUnsignedAuthenticated3mfResponseUrl() throws Exception {
+        MediaUploadIntent intent = intent(MediaKind.PRINT_3MF);
+        ValidatedMedia media = validated(MediaKind.PRINT_3MF, "3mf", new byte[]{1, 2, 3});
+        Map<String, Object> response = providerResponse(intent, "raw", "authenticated", "3mf", 3L,
+                "https://res.cloudinary.com/" + CLOUD_NAME + "/raw/authenticated/v" + VERSION + "/"
+                        + intent.publicId());
+        response.remove("format");
+
+        assertThatThrownBy(() -> uploadWith(intent, media, response))
+                .isInstanceOf(MediaStorageException.class);
     }
 
     @Test
     void rejectsThreeMfProviderResponseWithPublicDeliveryUrl() throws Exception {
         MediaUploadIntent intent = intent(MediaKind.PRINT_3MF);
         ValidatedMedia media = validated(MediaKind.PRINT_3MF, "3mf", new byte[]{1, 2, 3});
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(providerResponse(intent,
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(providerResponse(intent,
                 "raw", "upload", "3mf", 3L, secureUrl(intent, "raw", "upload", "3mf")));
 
         assertThatThrownBy(() -> storage.upload(intent, media))
@@ -145,7 +198,7 @@ class CloudinaryMediaStorageServiceTest {
                 CloudinaryMediaStorageService.FolderPolicy.QA_DYNAMIC_PRODUCT_MEDIA);
         MediaUploadIntent intent = intent(MediaKind.IMAGE);
         ValidatedMedia media = validated(MediaKind.IMAGE, "png", new byte[]{1, 2, 3});
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(providerResponse(intent,
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(providerResponse(intent,
                 "image", "upload", "png", 3L, secureUrl(intent, "image", "upload", "png")));
 
         MediaUploadResult result = storage.upload(intent, media);
@@ -157,7 +210,7 @@ class CloudinaryMediaStorageServiceTest {
                 .containsEntry("overwrite", false)
                 .doesNotContainKey("folder");
         assertThat(result.publicId()).isEqualTo(intent.publicId());
-        verify(uploader).upload(any(InputStream.class), eq(options));
+        verify(uploader).upload(any(File.class), eq(options));
     }
 
     @Test
@@ -166,8 +219,8 @@ class CloudinaryMediaStorageServiceTest {
                 CloudinaryMediaStorageService.FolderPolicy.QA_DYNAMIC_PRODUCT_MEDIA);
         MediaUploadIntent intent = intent(MediaKind.MODEL_3D);
         ValidatedMedia media = validated(MediaKind.MODEL_3D, "glb", new byte[12]);
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(providerResponse(intent,
-                "raw", "upload", "glb", 12L, secureUrl(intent, "raw", "upload", "glb")));
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(providerResponse(intent,
+                "raw", "authenticated", "glb", 12L, secureUrl(intent, "raw", "authenticated", "glb")));
 
         MediaUploadResult result = storage.upload(intent, media);
 
@@ -178,7 +231,7 @@ class CloudinaryMediaStorageServiceTest {
                 .containsEntry("overwrite", false)
                 .doesNotContainKey("folder");
         assertThat(result.publicId()).isEqualTo(intent.publicId());
-        verify(uploader).upload(any(InputStream.class), eq(options));
+        verify(uploader).upload(any(File.class), eq(options));
     }
 
     @Test
@@ -187,7 +240,7 @@ class CloudinaryMediaStorageServiceTest {
                 CloudinaryMediaStorageService.FolderPolicy.LOCAL_PRODUCT_MEDIA);
 
         assertLocalFolderUpload(MediaKind.IMAGE, "png", "image", "upload", "product-media/images");
-        assertLocalFolderUpload(MediaKind.MODEL_3D, "glb", "raw", "upload", "product-media/models");
+        assertLocalFolderUpload(MediaKind.MODEL_3D, "glb", "raw", "authenticated", "product-media/models");
         assertLocalFolderUpload(MediaKind.PRINT_3MF, "3mf", "raw", "authenticated", "product-media/print-files");
     }
 
@@ -196,7 +249,7 @@ class CloudinaryMediaStorageServiceTest {
         reset(uploader);
         MediaUploadIntent intent = intent(kind);
         ValidatedMedia media = validated(kind, format, new byte[]{1, 2, 3});
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(providerResponse(intent,
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(providerResponse(intent,
                 resourceType, deliveryType, format, 3L, secureUrl(intent, resourceType, deliveryType, format)));
 
         MediaUploadResult result = storage.upload(intent, media);
@@ -209,7 +262,7 @@ class CloudinaryMediaStorageServiceTest {
                 .doesNotContainKey("folder");
         assertThat(result.publicId()).isEqualTo(intent.publicId());
         assertThat(result.deliveryType()).isEqualTo(deliveryType);
-        verify(uploader).upload(any(InputStream.class), eq(options));
+        verify(uploader).upload(any(File.class), eq(options));
     }
 
     @Test
@@ -257,7 +310,7 @@ class CloudinaryMediaStorageServiceTest {
         ValidatedMedia media = validated(MediaKind.IMAGE, "jpeg", new byte[]{1, 2, 3});
         Map<String, Object> response = providerResponse(intent, "image", "upload", "jpg", 3L,
                 secureUrl(intent, "image", "upload", "jpg"));
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(response);
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(response);
 
         MediaUploadResult result = storage.upload(intent, media);
 
@@ -290,6 +343,8 @@ class CloudinaryMediaStorageServiceTest {
                 secureUrl(intent, "image", "upload", "webp"));
         Map<String, Object> wrongBytes = providerResponse(intent, "image", "upload", "png", 4L,
                 secureUrl(intent, "image", "upload", "png"));
+        Map<String, Object> oneByteShort = providerResponse(intent, "image", "upload", "png", 2L,
+                secureUrl(intent, "image", "upload", "png"));
 
         assertThatThrownBy(() -> uploadWith(intent, media, missingVersion))
                 .isInstanceOf(MediaStorageException.class);
@@ -297,6 +352,21 @@ class CloudinaryMediaStorageServiceTest {
                 .isInstanceOf(MediaStorageException.class);
         assertThatThrownBy(() -> uploadWith(intent, media, wrongBytes))
                 .isInstanceOf(MediaStorageException.class);
+        assertThatThrownBy(() -> uploadWith(intent, media, oneByteShort))
+                .isInstanceOf(MediaStorageException.class);
+    }
+
+    @Test
+    void rejectsCloudinaryPngByteCountOneByteBelowStagedInput() throws Exception {
+        MediaUploadIntent intent = intent(MediaKind.IMAGE);
+        byte[] source = new byte[68];
+        ValidatedMedia media = validated(MediaKind.IMAGE, "png", source);
+        Map<String, Object> response = providerResponse(intent, "image", "upload", "png", 67L,
+                secureUrl(intent, "image", "upload", "png"));
+
+        assertThatThrownBy(() -> uploadWith(intent, media, response))
+                .isInstanceOfSatisfying(MediaStorageException.class, exception ->
+                        assertThat(exception.getReason()).isEqualTo(MediaStorageException.Reason.IDENTITY_MISMATCH));
     }
 
     @Test
@@ -404,21 +474,33 @@ class CloudinaryMediaStorageServiceTest {
             }
         });
         ValidatedMedia media = new ValidatedMedia(file, MediaKind.IMAGE, "png", 3L, null, null);
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenAnswer(invocation -> {
-            ((InputStream) invocation.getArgument(0)).read();
-            return Map.of();
-        });
-
         assertThatThrownBy(() -> storage.upload(intent(MediaKind.IMAGE), media))
                 .isInstanceOfSatisfying(MediaStorageException.class, exception ->
                         assertThat(exception.getReason()).isEqualTo(MediaStorageException.Reason.INPUT_STREAM_FAILURE));
+        verifyNoInteractions(uploader);
+    }
+
+    @Test
+    void rejectsFilesAboveBoundedSdkStagingLimitBeforeReadingOrUploading() throws Exception {
+        MultipartFile file = mock(MultipartFile.class);
+        long oversizedBytes = 50L * 1024 * 1024 + 1;
+        when(file.getSize()).thenReturn(oversizedBytes);
+        ValidatedMedia media = new ValidatedMedia(file, MediaKind.MODEL_3D, "glb",
+                oversizedBytes, null, null);
+
+        assertThatThrownBy(() -> storage.upload(intent(MediaKind.MODEL_3D), media))
+                .isInstanceOfSatisfying(MediaStorageException.class, exception ->
+                        assertThat(exception).hasMessage("Media input exceeds the configured upload size limit"));
+
+        verify(file, never()).getInputStream();
+        verifyNoInteractions(uploader);
     }
 
     @Test
     void classifiesCloudinaryIoFailureAsProviderUnavailableWithoutLeakingDetails() throws Exception {
         MediaUploadIntent intent = intent(MediaKind.IMAGE);
         ValidatedMedia media = validated(MediaKind.IMAGE, "png", new byte[]{1, 2, 3});
-        when(uploader.upload(any(InputStream.class), any(Map.class)))
+        when(uploader.upload(any(File.class), any(Map.class)))
                 .thenThrow(new IOException("api_secret=test-secret provider response payload"));
 
         assertThatThrownBy(() -> storage.upload(intent, media))
@@ -433,7 +515,7 @@ class CloudinaryMediaStorageServiceTest {
     void sanitizesProviderFailures() throws Exception {
         MediaUploadIntent intent = intent(MediaKind.IMAGE);
         ValidatedMedia media = validated(MediaKind.IMAGE, "png", new byte[]{1, 2, 3});
-        when(uploader.upload(any(InputStream.class), any(Map.class)))
+        when(uploader.upload(any(File.class), any(Map.class)))
                 .thenThrow(new java.io.IOException("api_secret=test-secret raw provider response"));
 
         assertThatThrownBy(() -> storage.upload(intent, media))
@@ -470,6 +552,10 @@ class CloudinaryMediaStorageServiceTest {
     }
 
     private String secureUrl(MediaUploadIntent intent, String resourceType, String deliveryType, String format) {
+        if ("authenticated".equals(deliveryType)) {
+            return "https://res.cloudinary.com/" + CLOUD_NAME + "/" + resourceType + "/" + deliveryType
+                    + "/s--provider-signature--/v" + VERSION + "/" + intent.publicId();
+        }
         String suffix = intent.mediaKind() == MediaKind.IMAGE ? "." + format : "";
         return "https://res.cloudinary.com/" + CLOUD_NAME + "/" + resourceType + "/" + deliveryType
                 + "/v" + VERSION + "/" + intent.publicId() + suffix;
@@ -477,14 +563,14 @@ class CloudinaryMediaStorageServiceTest {
 
     private MediaUploadResult uploadWith(MediaUploadIntent intent, ValidatedMedia media, Map<String, Object> response)
             throws Exception {
-        when(uploader.upload(any(InputStream.class), any(Map.class))).thenReturn(response);
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(response);
         return storage.upload(intent, media);
     }
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> uploadOptions() throws Exception {
         var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
-        verify(uploader, org.mockito.Mockito.atLeastOnce()).upload(any(InputStream.class), captor.capture());
+        verify(uploader, org.mockito.Mockito.atLeastOnce()).upload(any(File.class), captor.capture());
         return captor.getValue();
     }
 

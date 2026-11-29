@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAdminProductMediaApi, createAdminProductMeshApi, createAdminProductPrintAssetApi } from './adminProductApi.js';
-import { isPublishedAdminProductMedia } from './adminProductContract.js';
+import { createAdminProductMediaApi, createAdminProductMeshApi, createAdminProductPrintAssetApi, getAdminMeshLoadErrorMessage } from './adminProductApi.js';
 
 const structure = {
   productId: 17, mediaAssetId: 23, structureSnapshotId: '123e4567-e89b-42d3-a456-426614174000', parserVersion: 'v1', defaultSceneIndex: 0,
@@ -13,21 +12,14 @@ const structure = {
 };
 const configuration = { productId: 17, mediaAssetId: 23, structureSnapshotId: structure.structureSnapshotId, revision: 0, configured: false, materialId: null, meshes: [] };
 
-test('published product media adapter loads only active published detail with a canonical safe GLB URL', async () => {
+test('admin preview adapter returns only the authenticated backend preview route', async () => {
   const calls = [];
-  const product = { id: 17, name: 'Chair', model3dUrl: 'https://res.cloudinary.com/demo/raw/upload/v42/product-media/models/123e4567-e89b-42d3-a456-426614174000/23.glb' };
-  const api = createAdminProductMediaApi({ get: async (...args) => { calls.push(args); return product; } });
+  const api = createAdminProductMediaApi({ get: async (...args) => { calls.push(args); } });
   const controller = new AbortController();
-  assert.deepEqual(await api.getPublishedAdminProductMedia(17, { signal: controller.signal }), { productId: 17, model3dUrl: product.model3dUrl });
-  assert.deepEqual(calls[0], ['/products/17', { signal: controller.signal }]);
-  for (const invalid of [
-    { ...product, status: 'PENDING' }, { ...product, status: 'INACTIVE' }, { ...product, id: 18 },
-    { ...product, model3dUrl: 'http://res.cloudinary.com/demo/raw/upload/v42/product-media/models/123e4567-e89b-42d3-a456-426614174000/23.glb' },
-    { ...product, model3dUrl: 'https://res.cloudinary.com/demo/raw/upload/v42/product-media/models/123e4567-e89b-42d3-a456-426614174000/23.glb?token=secret' },
-    { ...product, model3dUrl: 'blob:https://localhost/model.glb' },
-    { ...product, model3dUrl: 'https://cdn.example.test/model.glb' },
-    { ...product, model3dUrl: null },
-  ]) assert.equal(isPublishedAdminProductMedia(invalid, 17), false);
+  assert.deepEqual(await api.getAdminProductPreviewMedia(17, { signal: controller.signal }),
+    { productId: 17, model3dUrl: '/api/admin/products/17/model-preview' });
+  assert.deepEqual(calls, []);
+  await assert.rejects(() => api.getAdminProductPreviewMedia('bad-id'), /product id hợp lệ/i);
 });
 
 test('mesh API uses injected shared client, exact paths, signals, and contract validation', async () => {
@@ -60,6 +52,45 @@ test('mesh API rejects malformed GET and PUT responses instead of presenting the
   });
   await assert.rejects(api.getConfiguration(17, structure), /hợp đồng/i);
   await assert.rejects(api.putConfiguration(17, {}, structure), /hợp đồng/i);
+});
+
+test('mesh editor resources preserve configuration and material failures separately', async () => {
+  const configurationFailure = Object.assign(new Error('conflict'), { response: { status: 409 } });
+  const materialFailure = Object.assign(new Error('offline'), { code: 'ECONNRESET' });
+  const api = createAdminProductMeshApi({
+    get: async path => {
+      if (path.endsWith('mesh-structure')) return structure;
+      if (path.endsWith('mesh-configurations')) throw configurationFailure;
+      throw materialFailure;
+    },
+  });
+
+  const result = await api.loadEditorResources(17);
+
+  assert.deepEqual(result.structure, { status: 'ready', value: structure });
+  assert.deepEqual(result.configuration, { status: 'error', error: configurationFailure });
+  assert.deepEqual(result.materials, { status: 'error', error: materialFailure });
+});
+
+test('mesh editor reports structure failure as its own stage and does not request dependent data', async () => {
+  const failure = Object.assign(new Error('forbidden'), { response: { status: 403 } });
+  const calls = [];
+  const api = createAdminProductMeshApi({ get: async path => { calls.push(path); throw failure; } });
+
+  const result = await api.loadEditorResources(17);
+
+  assert.deepEqual(result.structure, { status: 'error', error: failure });
+  assert.deepEqual(result.configuration, { status: 'blocked' });
+  assert.deepEqual(result.materials, { status: 'blocked' });
+  assert.deepEqual(calls, ['/admin/products/17/mesh-structure']);
+});
+
+test('mesh load errors identify the failing resource and preserve authorization guidance', () => {
+  assert.match(getAdminMeshLoadErrorMessage('structure', { response: { status: 403 } }), /quyền tải cấu trúc mesh/i);
+  assert.match(getAdminMeshLoadErrorMessage('configuration', { response: { status: 409 } }), /cấu hình.*thay đổi/i);
+  assert.match(getAdminMeshLoadErrorMessage('materials', Object.assign(new Error('offline'), { code: 'ECONNRESET' })), /mạng.*danh mục vật liệu/i);
+  assert.match(getAdminMeshLoadErrorMessage('configuration', new Error('Backend trả về cấu hình mesh không đúng hợp đồng.')), /hợp đồng/i);
+  assert.match(getAdminMeshLoadErrorMessage('preview', { response: { status: 403 } }), /quyền tải GLB riêng tư/i);
 });
 
 test('print asset API posts multipart file and returns metadata without a storage URL', async () => {

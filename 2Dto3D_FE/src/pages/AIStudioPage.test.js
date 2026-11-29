@@ -5,11 +5,14 @@ import test from 'node:test';
 const workspace = await readFile(new URL('./AIStudioWorkspace.jsx', import.meta.url), 'utf8');
 const page = await readFile(new URL('./AIStudioPage.jsx', import.meta.url), 'utf8');
 const styles = await readFile(new URL('./ai-studio.css', import.meta.url), 'utf8');
+const viewer = await readFile(new URL('../components/ThreeDViewer.jsx', import.meta.url), 'utf8');
 const presentation = await readFile(new URL('../features/ai-studio/studioPresentation.js', import.meta.url), 'utf8');
 const generationPresentation = await readFile(new URL('../features/ai-studio/generationPresentation.js', import.meta.url), 'utf8');
+const appConfig = await readFile(new URL('../app/config.js', import.meta.url), 'utf8');
 
-test('text project save and restore use the authenticated Design Project API without changing generation payloads', () => {
+test('first reference generation prepares one Design Project before enqueue and restored projects keep their owner data', () => {
     assert.match(page, /createAIStudioProject/);
+    assert.match(page, /updateAIStudioProjectConversation/);
     assert.match(page, /getAIStudioProject/);
     assert.match(page, /buildTextDesignProjectRequest\(/);
     assert.match(page, /createAIStudioProject\(request\.data, requestFiles, keyRecord\.key, \{ signal: controller\.signal \}\)/);
@@ -28,7 +31,11 @@ test('text project save and restore use the authenticated Design Project API wit
     assert.match(page, /projectCreateRequestRef\.current\?\.abort\(\)/);
     assert.match(page, /classifyDesignProjectRequestError\(error\)/);
     assert.match(page, /setProjectState\(\{[\s\S]*?phase: hasUnresolvedSave \? 'indeterminate' : 'idle'/);
-    assert.match(workspace, /Lưu dự án/);
+    assert.match(page, /handleStartReferenceGeneration/);
+    assert.match(page, /request\.data = \{ \.\.\.request\.data, save \}/);
+    assert.match(page, /handleGenerateReferences\(\{ project, prepared: !confirmedProjectId \}\)/);
+    assert.match(page, /sourceReferenceVersionId[\s\S]*?expectedRevision/);
+    assert.doesNotMatch(workspace, /Lưu dự án/);
     assert.match(workspace, /Project ID/);
     assert.match(workspace, /Sản phẩm/);
     assert.match(workspace, /Phong cách/);
@@ -36,8 +43,8 @@ test('text project save and restore use the authenticated Design Project API wit
     assert.match(workspace, /Ý tưởng đã lưu/);
     assert.match(page, /productType=\{productType\}/);
     assert.match(page, /keychainVariant=\{keychainVariant\}/);
-    assert.match(page, /onSaveProject=\{handleSaveProject\}/);
-    assert.match(page, /const data = \{ prompt: textPrompt, style, inputMode: apiInputMode \}/);
+    assert.match(page, /onGenerate=\{handleStartReferenceGeneration\}/);
+    assert.doesNotMatch(page, /createAIGeneration\(data, imageFile/);
 });
 
 test('IMAGE project restore downloads and validates its original source before marking it available', () => {
@@ -134,15 +141,15 @@ test('Design Project actions call authenticated Backend workflow commands with i
     assert.doesNotMatch(page, /GENERATION_UNAVAILABLE_MESSAGE/);
 });
 
-test('multiple-view uploads are Page-owned and saved only through the MULTI Project API', () => {
+test('multiple-view uploads are Page-owned and enter the Design Project pipeline after validation', () => {
     assert.match(workspace, /onMultiViewFile\?\.\(slot\.id, event\.target\.files\?\.\[0\]\)/);
     assert.match(workspace, /Ảnh thu nhỏ các góc nhìn/);
     assert.match(workspace, /Tải lên từ 2 đến 8 ảnh PNG, JPEG hoặc WebP/);
     assert.doesNotMatch(workspace, /Multi-view images can be previewed/);
-    assert.match(page, /getStudioApiInputMode\(inputMode\)/);
     assert.match(page, /buildMultiDesignProjectRequest\(/);
-    assert.match(page, /if \(!activeJobId && !apiInputMode\)[\s\S]*?nhiều góc nhìn chưa được hỗ trợ/);
-    assert.match(page, /inputMode: apiInputMode/);
+    assert.match(workspace, /viewSlots\.filter\(slot => multiViews\[slot\.id\]\?\.sha256\)\.length >= 2/);
+    assert.match(page, /handleStartReferenceGeneration/);
+    assert.doesNotMatch(page, /createAIGeneration\(/);
 });
 
 test('image mode puts upload before a three-row auto-growing optional description', () => {
@@ -167,12 +174,11 @@ test('empty preview and model preview require genuine image/model data', () => {
     assert.match(workspace, /Chọn sản phẩm, kiểu thiết kế và cách nhập ý tưởng để bắt đầu\./);
     assert.doesNotMatch(workspace, /Tạo ảnh tham chiếu rồi duyệt trước khi tạo model 3D/);
     assert.match(workspace, /isShowingDesignProjectModel \? designProjectModelViewer : isGenerated \? modelViewer : previewImage/);
-    assert.match(page, /resolveGenerationResponse\(result\)/);
+    assert.match(page, /resolveGenerationResponse\(job\)/);
     assert.match(page, /resolution\.state !== 'completed'/);
     assert.match(page, /type: 'completed', ownerKey: requestOwnerKey, generation: generated/);
-    assert.match(page, /createPrintDraftFromGeneration\(selectedGeneration/);
-    assert.match(page, /if \(!printDraft\)[\s\S]*?return;/);
-    assert.match(workspace, /onPrintAction/);
+    assert.doesNotMatch(page, /createPrintDraftFromGeneration|requestPrintPreparation/);
+    assert.doesNotMatch(workspace, /onPrintAction|Tiến tới đánh giá in/);
 });
 
 test('Design Project print preparation requires owner-scoped Backend readiness and matching artifact digest', () => {
@@ -190,21 +196,64 @@ test('Design Project print preparation requires owner-scoped Backend readiness a
     assert.doesNotMatch(page, /dimensions:.*getObjectByProperty|Box3|boundingBox/);
 });
 
-test('edit chat is closed by default and reports unavailable editing without fake results', () => {
-    assert.match(workspace, /editChatSidebarReducer/);
-    assert.match(workspace, /type: 'open-chat'/);
-    assert.match(workspace, /Chỉnh trực tiếp 3D/);
-    assert.match(workspace, /Chỉnh ảnh 2D rồi tạo lại 3D/);
-    assert.match(workspace, /setChatNotice\('Tính năng chỉnh sửa chưa khả dụng\./);
-    assert.match(workspace, /<strong>Chỉnh sửa chưa khả dụng\.<\/strong>/);
-    assert.match(workspace, /API chỉnh sửa chưa được tích hợp/);
-    assert.doesNotMatch(workspace, /provider|Meshy|Rodin/i);
+test('model post-processing requires an explicit paid confirmation and preserves the selected source version', () => {
+    assert.match(workspace, /Chỉnh sửa thiết kế qua ảnh tham chiếu/);
+    assert.match(workspace, /không chỉnh sửa trực tiếp hình học model 3D/);
+    assert.match(workspace, /Xác nhận và gửi một lần/);
+    assert.match(workspace, /role="group" aria-label="Xác nhận thao tác có phí"/);
+    assert.match(workspace, /getModelOperationAvailability\('REPAIR'/);
+    assert.match(workspace, /modelArtifactState\?\.sha256/);
+    assert.match(workspace, /imageStyleDataUri: styleImage\.dataUri/);
+    assert.match(workspace, /selectedModel\.splitEligible/);
+    assert.match(workspace, /options = modelTool === 'SPLIT' \? \{ mode: splitMode \}/);
+    assert.match(workspace, /getOperationRetentionMessage\(operation\)/);
+    assert.match(page, /confirmedPaidOperation: true/);
+    assert.match(page, /sourceModelVersionId/);
+    assert.match(page, /getAIStudioColorPalette/);
+    assert.match(page, /getConfirmedSplitPreviewParts\(selectedModelVersion, visiblePipeline\?\.operations\)/);
+    assert.match(page, /isConfirmedSplitOutput\(selectedModelVersion, visiblePipeline\?\.operations\)/);
+    assert.match(page, /enableSplitPreview=\{selectedIsConfirmedSplitOutput\}/);
+    assert.match(page, /splitPreviewParts=\{selectedSplitPreviewParts\}/);
+    assert.match(workspace, /pipeline\.finalDesign/);
+    assert.match(workspace, /UNAVAILABLE/);
+    assert.ok(workspace.indexOf("const isPipelineConfirmed = ['ready', 'empty'].includes(state.phase)")
+        < workspace.indexOf('const canFinalizeSelected = canMutate && isPipelineConfirmed'));
 });
 
-test('generation history occupies the account panel and displays real session results only', () => {
+test('saved model printability is shown in the viewer toolbar for the selected artifact', () => {
+    assert.match(workspace, /selectedModelForViewer/);
+    assert.match(workspace, /getPrintabilityPresentation\(selectedModelForViewer\?\.printability, modelArtifactState\?\.sha256\)/);
+    assert.match(workspace, /ai-studio__viewer-printability/);
+    assert.match(workspace, /Khả năng in sơ bộ:/);
+});
+
+test('advanced paid model operations and Final Design require the explicit V1 feature flag', () => {
+    assert.match(appConfig, /aiStudioAdvancedOperations: env\.VITE_FEATURE_AI_STUDIO_ADVANCED_OPERATIONS === 'true'/);
+    assert.match(page, /if \(!config\.features\.aiStudioAdvancedOperations\) return;/);
+    assert.equal((page.match(/if \(!config\.features\.aiStudioAdvancedOperations\) return;/g) || []).length, 2);
+    assert.match(workspace, /advancedModelOperationsEnabled = false/);
+    assert.match(workspace, /advancedModelOperationsEnabled &&/);
+    assert.match(workspace, /advancedModelOperationsEnabled && canFinalizeSelected/);
+});
+
+test('unsupported edit chat and legacy unverified print route are hidden while EDIT Reference remains', () => {
+    assert.doesNotMatch(workspace, /Chỉnh trực tiếp 3D|Chỉnh ảnh 2D rồi tạo lại 3D|Chỉnh sửa bằng hội thoại/);
+    assert.match(workspace, /setModelTool\('REFERENCE_EDIT'\)/);
+    assert.doesNotMatch(workspace, /onPrintAction/);
+    assert.doesNotMatch(page, /createPrintDraftFromGeneration|requestPrintPreparation/);
+    assert.match(page, /readiness\?\.readiness !== 'READY'/);
+    assert.equal((page.match(/allowAiEdit=\{false\}/g) || []).length, 2);
+    assert.match(viewer, /tool\.id !== 'edit' \|\| allowAiEdit/);
+});
+
+test('legacy history is separate and never renders an empty state after an HTTP read failure', () => {
     assert.match(workspace, /className="ai-studio__history-panel"/);
     assert.match(workspace, /Generation History/);
     assert.match(workspace, /historyItems\.length === 0/);
+    assert.match(workspace, /legacyHistoryState\.phase === 'error'/);
+    assert.match(workspace, /Thử tải lại lịch sử cũ/);
+    assert.match(page, /if \(!Array\.isArray\(response\?\.content\)\) throw new Error/);
+    assert.match(page, /setLegacyHistoryState\(\{ ownerKey: generationSessionKey, phase: 'error'/);
     assert.match(workspace, /onClick=\{\(\) => onSelectGeneration\(item\)\}/);
     assert.match(page, /type: 'completed', ownerKey: requestOwnerKey, generation: generated/);
     assert.match(page, /type: 'reset-owner', ownerKey: generationSessionKey/);
@@ -233,18 +282,19 @@ test('Design Project History loads authenticated pages, retries, deduplicates, a
     assert.match(historyPresentation, /export function mergeDesignProjectHistoryPages/);
 });
 
-test('project save stays in the input flow and an opened backend project is shown in Generation History', () => {
+test('manual-save control is absent and an opened backend project is shown in conversation history', () => {
     assert.doesNotMatch(workspace, /<h3 id="studio-project-heading"[^>]*>[^<]*Design Project/);
-    assert.match(workspace, /ai-studio__submit-block[\s\S]*?onClick=\{onSaveProject\}/);
+    assert.doesNotMatch(workspace, /onSaveProject|ai-studio__button--secondary[^\n]*Lưu dự án/);
     assert.match(workspace, /projectHistoryState\.items\?\.some\(\(project\) => project\.projectId === currentProjectId\)[\s\S]*?<ProjectDetailsPanel/);
     assert.match(workspace, /isLoadedCurrentProject && <ProjectDetailsPanel/);
     assert.match(workspace, /getPipelineStatusLabel\(currentPipeline\?\.projectStatus \|\| project\.status, 'project'\)/);
     assert.match(workspace, /<PipelinePanel[\s\S]*?state=\{pipelineState\}[\s\S]*?timelineState=\{timelineState\}/);
 });
 
-test('generation keeps its existing payload while project save sends product and style identifiers', () => {
-    assert.match(page, /const data = \{ prompt: textPrompt, style, inputMode: apiInputMode \}/);
-    assert.match(workspace, /Lưu dự án gửi Product Type\{productType === 'keychain' \? ' cùng Keychain Variant' : ''\} và Style ID/);
+test('new reference generation uses the Design Project pipeline and preserves selected product metadata', () => {
+    assert.match(page, /onGenerate=\{handleStartReferenceGeneration\}/);
+    assert.match(page, /buildTextDesignProjectRequest\(/);
+    assert.match(workspace, /Lựa chọn sản phẩm, biến thể và phong cách được lưu cùng Design Project/);
     assert.doesNotMatch(page, /LEGACY_GENERATION_API_QUALITY|quality:\s*['"]High['"]/);
 });
 
@@ -267,15 +317,16 @@ test('approved product taxonomy keeps keychain variant separate from product sty
     assert.doesNotMatch(workspace, /type: 'toggle-design'|STYLE_OPTIONS|PBR/);
 });
 
-test('MULTI copy separates Project save from legacy model generation and AI output', () => {
-    assert.match(workspace, /Lưu dự án gửi từ 2 đến 8 ảnh MULTI lên Design Project API/);
-    assert.match(workspace, /Generate Model chưa hỗ trợ đầu vào MULTI trên legacy Generation API/);
-    assert.match(workspace, /Lưu dự án không tạo ảnh tham chiếu AI hoặc GLB/);
+test('MULTI input prepares a Design Project and supports full reference pipeline instead of legacy generation', () => {
+    assert.match(workspace, /Chọn tối thiểu hai ảnh góc nhìn/);
+    assert.match(page, /buildMultiDesignProjectRequest\(/);
+    assert.match(page, /handleStartReferenceGeneration/);
+    assert.doesNotMatch(page, /createAIGeneration\(data, imageFile/);
     assert.doesNotMatch(workspace, /Chế độ nhiều góc chỉ lưu ảnh xem trước/);
     assert.doesNotMatch(workspace, /API hiện tại chỉ nhận một ảnh hoặc mô tả/);
-    assert.match(workspace, /disabled=\{generateActionDisabled\}/);
+    assert.doesNotMatch(workspace, /Tạo model từ nhiều ảnh chưa được hỗ trợ bởi API hiện tại/);
+    assert.match(workspace, /disabled=\{generateActionDisabled[^}]*\}/);
     assert.match(workspace, /isStudioGenerateActionDisabled\(/);
-    assert.match(workspace, /Tạo model chưa khả dụng/);
 });
 
 test('Project source-image restore validates content and never claims data that was not loaded', () => {
@@ -318,11 +369,11 @@ test('studio keeps Pocket Joy identity and uses a responsive history column with
     assert.doesNotMatch(workspace, /<nav\b|<Navbar/);
 });
 
-test('generation owner safety, viewer permissions, and Print Quote data contract stay intact', () => {
+test('legacy generation reads stay owner-scoped while new work uses the Design Project pipeline', () => {
     assert.match(page, /getGenerationOwnerKey\(user\)/);
-    assert.match(page, /2dto3d\.ai-studio\.idempotency:/);
-    assert.match(page, /window\.sessionStorage\.setItem\(storageKey, idempotencyKey\)/);
-    assert.match(page, /createAIGeneration\(data, imageFile, idempotencyKey, \{ signal: controller\.signal \}\)/);
+    assert.match(page, /getAIGenerationHistory\(0, 50, \{ signal: controller\.signal \}\)/);
+    assert.match(page, /generateAIStudioProjectReferences\(/);
+    assert.doesNotMatch(page, /createAIGeneration\(/);
     assert.match(page, /generationRequestRef\.current\?\.abort\(\)/);
     assert.match(page, /generationOwnerKeyRef\.current !== requestOwnerKey/);
     assert.match(page, /allowDownload=\{false\}/);
@@ -339,18 +390,18 @@ test('AI Studio gates all displayed generation results synchronously by the curr
     assert.match(page, /type: 'select-history', ownerKey: generationSessionKey/);
 });
 
-test('Viewer customization changes flow into parent state and the validated Print Quote draft', () => {
+test('Viewer customization stays in parent state and Print Quote is only reachable through Design Project readiness', () => {
     assert.match(page, /onCustomizationChange=\{handleViewerCustomizationChange\}/);
     assert.match(page, /dispatchViewerCustomization\(\{ type: 'viewer-change', customization \}\)/);
-    assert.match(page, /viewerCustomizationToPrintDraftOptions\(viewerCustomization\)/);
-    assert.match(page, /createPrintDraftFromGeneration\(selectedGeneration,[\s\S]*?viewerCustomizationToPrintDraftOptions/);
     assert.match(page, /modelColor="#e2e8f0"/);
+    assert.match(page, /readiness\?\.readiness !== 'READY'/);
+    assert.doesNotMatch(page, /createPrintDraftFromGeneration|viewerCustomizationToPrintDraftOptions/);
 });
 
-test('chat/sidebar state uses transitions that restore the pre-chat collapse choice', () => {
+test('AI Studio hides unimplemented legacy chat and keeps the sidebar controls', () => {
     assert.match(workspace, /editChatSidebarReducer/);
-    assert.match(workspace, /type: 'open-chat'/);
-    assert.match(workspace, /type: 'close-chat'/);
+    assert.match(workspace, /type: 'toggle-panel'/);
+    assert.doesNotMatch(workspace, /isChatOpen|openEditChat|submitEditRequest/);
 });
 
 test('studio workspace starts with the controls and viewer without a redundant internal header', () => {
@@ -453,4 +504,20 @@ test('Pipeline reads only a validated loaded Project and bounds polling with cle
     assert.match(page, /approveAIStudioProjectModel/);
     assert.match(page, /getAIStudioProjectTimeline/);
     assert.match(page, /normalizeProjectTimeline\(response, projectId\)/);
+});
+
+test('saved project PipelinePanel receives the advanced operation lock state', () => {
+    const panelStart = workspace.indexOf('function PipelinePanel({');
+    const panelEnd = workspace.indexOf('}) {', panelStart);
+    const panelCallStart = workspace.indexOf('<PipelinePanel');
+    const panelCallEnd = workspace.indexOf('/>', panelCallStart);
+    assert.ok(panelStart >= 0 && panelEnd > panelStart && panelCallStart > panelEnd && panelCallEnd > panelCallStart);
+    assert.match(workspace.slice(panelStart, panelEnd), /advancedModelOperationsEnabled/);
+    assert.match(workspace.slice(panelCallStart, panelCallEnd), /advancedModelOperationsEnabled=\{advancedModelOperationsEnabled\}/);
+    const detailsStart = workspace.indexOf('function ProjectDetailsPanel({');
+    const detailsEnd = workspace.indexOf('}) {', detailsStart);
+    const detailsCalls = [...workspace.matchAll(/<ProjectDetailsPanel[\s\S]*?\/>/g)].map(match => match[0]);
+    assert.ok(detailsStart >= 0 && detailsEnd > detailsStart && detailsCalls.length === 2);
+    assert.match(workspace.slice(detailsStart, detailsEnd), /advancedModelOperationsEnabled/);
+    for (const call of detailsCalls) assert.match(call, /advancedModelOperationsEnabled=\{advancedModelOperationsEnabled\}/);
 });

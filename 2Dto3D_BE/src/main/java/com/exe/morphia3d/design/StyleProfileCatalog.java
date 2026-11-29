@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 public class StyleProfileCatalog {
     public static final String PROFILE_VERSION = "v1";
     public static final String PROFILE_VERSION_V2 = "v2";
+    public static final String DEFAULT_PROFILE_VERSION = PROFILE_VERSION_V2;
     private final Map<String, Map<String, StyleProfile>> profilesByVersion;
 
     public StyleProfileCatalog() {
@@ -259,7 +260,7 @@ public class StyleProfileCatalog {
     }
 
     public StyleProfile require(ProductType productType, KeychainVariant keychainVariant, String styleId) {
-        return require(productType, keychainVariant, styleId, PROFILE_VERSION);
+        return require(productType, keychainVariant, styleId, DEFAULT_PROFILE_VERSION);
     }
 
     public StyleProfile require(ProductType productType, KeychainVariant keychainVariant, String styleId, String version) {
@@ -279,7 +280,7 @@ public class StyleProfileCatalog {
         return profile;
     }
 
-    public List<StyleProfile> all() { return all(PROFILE_VERSION); }
+    public List<StyleProfile> all() { return all(DEFAULT_PROFILE_VERSION); }
 
     public List<StyleProfile> all(String version) {
         Map<String, StyleProfile> versionProfiles = profilesByVersion.get(version);

@@ -15,7 +15,7 @@ export const ADMIN_NAVIGATION = [
     id: 'ai-3d',
     label: 'AI & 3D',
     items: [
-      unavailable('ai-management', 'AI Management'),
+      { id: 'ai-management', label: 'AI Management', to: '/admin/ai', available: true },
       unavailable('library-3d', 'Thư viện 3D'),
       unavailable('production-qa', 'Sản xuất & QA'),
     ],

@@ -15,9 +15,19 @@ public class GptImageReferenceProviderAdapter implements ReferenceImageProvider 
         if (request == null || request.jobId() == null || request.idempotencyKey() == null || request.idempotencyKey().isBlank()) {
             throw new IllegalArgumentException("A stable generation job reference is required");
         }
-        if (request.slots() == null || request.slots().isEmpty() || request.slots().size() > 4
-                || EnumSet.copyOf(request.slots()).size() != request.slots().size()) {
-            throw new IllegalArgumentException("Requested view slots must be non-empty and unique");
+        if (request.operation() == null || request.slots() == null
+                || !request.slots().equals(ReferenceViewSlot.canonicalOrder())) {
+            throw new IllegalArgumentException("Reference generation requires all four canonical view slots");
+        }
+        if (request.operation() == Operation.REFERENCE_SET_EDITING
+                && (request.sourceReferenceVersionId() == null || request.designContext() == null
+                || request.revisionFeedback() == null || request.revisionFeedback().isBlank()
+                || !hasCanonicalSourceViews(request.sourceReferenceImages()))) {
+            throw new IllegalArgumentException("Reference-set editing requires the selected source set and revision context");
+        }
+        if (request.operation() == Operation.INITIAL_GENERATION
+                && (request.sourceReferenceVersionId() != null || !request.sourceReferenceImages().isEmpty())) {
+            throw new IllegalArgumentException("Initial generation cannot include a prior reference set");
         }
         List<GeneratedReferenceImage> outputs = transport.generate(request);
         Set<ReferenceViewSlot> returnedSlots = outputs == null ? Set.of() : outputs.stream()
@@ -26,5 +36,13 @@ public class GptImageReferenceProviderAdapter implements ReferenceImageProvider 
             throw new ProviderUnavailableException("REFERENCE_OUTPUT_CONTRACT_INVALID");
         }
         return List.copyOf(outputs);
+    }
+
+    private boolean hasCanonicalSourceViews(List<InputArtifact> inputs) {
+        if (inputs == null || inputs.size() != ReferenceViewSlot.canonicalOrder().size()) return false;
+        for (int index = 0; index < inputs.size(); index++) {
+            if (inputs.get(index) == null || inputs.get(index).viewSlot() != ReferenceViewSlot.canonicalOrder().get(index)) return false;
+        }
+        return true;
     }
 }

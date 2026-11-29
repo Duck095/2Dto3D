@@ -11,6 +11,8 @@ import com.exe.morphia3d.enums.Role;
 import com.exe.morphia3d.security.UserPrincipal;
 import com.exe.morphia3d.service.DesignerModelUploadService;
 import com.exe.morphia3d.service.MediaStorageService;
+import com.exe.morphia3d.service.GlbAssetProvider;
+import com.exe.morphia3d.service.GlbStream;
 import com.exe.morphia3d.service.MediaUploadIntent;
 import com.exe.morphia3d.service.MediaUploadResult;
 import com.exe.morphia3d.service.ValidatedMedia;
@@ -41,6 +43,7 @@ import javax.imageio.ImageIO;
 import javax.sql.DataSource;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -135,6 +138,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
     @Autowired private DesignerModelUploadService uploadService;
     @LocalServerPort private int backendPort;
     @MockitoBean private MediaStorageService storage;
+    @MockitoBean private GlbAssetProvider glbAssetProvider;
     @MockitoSpyBean private AdminProductMeshController meshController;
     private final List<StoredUpload> storedUploads = new CopyOnWriteArrayList<>();
     private Process vite;
@@ -202,9 +206,17 @@ class Admin3dRealE2ePostgresAcceptanceTest {
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud",
                     "fake-e2e-asset-" + intent.mediaAssetId() + "-" + UUID.randomUUID(), intent.publicId(),
                     intent.mediaKind(), intent.resourceType(), intent.deliveryType(), format, bytes.length, 1L,
-                    "https://res.cloudinary.com/test-cloud/" + intent.resourceType() + "/" + intent.deliveryType() + "/v1/"
+                    "https://res.cloudinary.com/test-cloud/" + intent.resourceType() + "/" + intent.deliveryType()
+                            + ("authenticated".equals(intent.deliveryType()) ? "/s--provider-signature--" : "") + "/v1/"
                             + intent.publicId() + suffix);
         }).when(storage).upload(any(), any());
+        doAnswer(invocation -> {
+            String method = invocation.getArgument(1);
+            byte[] bytes = storedUploads.stream().filter(upload -> upload.kind() == MediaKind.MODEL_3D)
+                    .findFirst().orElseThrow().bytes();
+            return new GlbStream(200, bytes.length, 50L * 1024 * 1024, null,
+                    "model/gltf-binary", "HEAD".equals(method) ? null : new ByteArrayInputStream(bytes));
+        }).when(glbAssetProvider).open(any(), any(), any());
 
         Set<Path> meshSpoolsBefore = meshSpools();
         String backendLoginToken = loginToken(ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -212,7 +224,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
                 JSON.writeValueAsString(java.util.Map.of("status", 200, "tokenReturnedInMemory", !backendLoginToken.isBlank())));
         // SecurityConfig explicitly allows http://127.0.0.1:3000 in the test profile.
         // Keep the browser origin on that configured test origin; backend remains isolated.
-        int vitePort = 3000;
+        int vitePort = 5173;
         vitePortForSummary = vitePort;
         startVite(vitePort);
         runPlaywright(vitePort);
@@ -358,7 +370,8 @@ class Admin3dRealE2ePostgresAcceptanceTest {
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud",
                     "fake-503-asset-" + intent.mediaAssetId(), intent.publicId(), intent.mediaKind(),
                     intent.resourceType(), intent.deliveryType(), format, bytes.length, 1L,
-                    "https://res.cloudinary.com/test-cloud/" + intent.resourceType() + "/upload/v1/"
+                    "https://res.cloudinary.com/test-cloud/" + intent.resourceType() + "/" + intent.deliveryType()
+                            + ("authenticated".equals(intent.deliveryType()) ? "/s--provider-signature--" : "") + "/v1/"
                             + intent.publicId() + suffix);
         }).when(storage).upload(any(), any());
 
@@ -476,7 +489,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
                 "--config=playwright.e2e.config.js", "playwright-e2e/admin3d-real-e2e.e2e.js")
                 .directory(FE_ROOT.toFile()).redirectErrorStream(true)
                 .redirectOutput(EVIDENCE.resolve("playwright.log").toFile());
-        builder.environment().put("PLAYWRIGHT_BASE_URL", "http://127.0.0.1:" + vitePort);
+        builder.environment().put("PLAYWRIGHT_BASE_URL", "http://localhost:" + vitePort);
         builder.environment().put("RUNNER_TEMP", runnerTemp.toAbsolutePath().toString());
         builder.environment().put("ADMIN3D_E2E_API_URL", "http://127.0.0.1:" + backendPort);
         builder.environment().put("ADMIN3D_E2E_EVIDENCE_DIR", evidencePath.toString());
@@ -644,6 +657,8 @@ class Admin3dRealE2ePostgresAcceptanceTest {
                 "admin3d_e2e_bootstrap_test_only");
         bootstrap = new JdbcTemplate(root);
         provisionRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
         Flyway.configure().dataSource(postgres.getJdbcUrl(), "admin3d_migrator", MIGRATOR_PASSWORD)
                 .locations("classpath:db/migration").schemas("public").defaultSchema("public")
                 .cleanDisabled(true).target(MigrationVersion.fromVersion("14")).load().migrate();

@@ -8,12 +8,13 @@ import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.UUID;
 
-@Getter @Setter @Entity @Table(name = "design_projects") @NoArgsConstructor
+@Getter @Setter @Entity @Table(name = "design_projects") @NoArgsConstructor @DynamicUpdate
 public class DesignProject {
     @Id @Column(name = "project_id", nullable = false, updatable = false) private UUID id;
     @Column(name = "owner_user_id", nullable = false, updatable = false) private Integer ownerUserId;
@@ -26,6 +27,10 @@ public class DesignProject {
     @Column(name = "prompt_profile_version", nullable = false, length = 16) private String promptProfileVersion;
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 32) private DesignProjectStatus status;
     @Column(name = "create_idempotency_key", nullable = false, length = 128, updatable = false) private String createIdempotencyKey;
+    @Column(name = "final_model_version_id") private UUID finalModelVersionId;
+    @Column(name = "final_design_finalized_at") private Instant finalDesignFinalizedAt;
+    @Column(name = "final_design_idempotency_key", length = 128) private String finalDesignIdempotencyKey;
+    @JdbcTypeCode(SqlTypes.CHAR) @Column(name = "final_design_request_fingerprint", length = 64) private String finalDesignRequestFingerprint;
     @JdbcTypeCode(SqlTypes.CHAR) @Column(name = "request_fingerprint", nullable = false, length = 64, updatable = false) private String requestFingerprint;
     @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
     @UpdateTimestamp @Column(name = "updated_at", nullable = false) private Instant updatedAt;

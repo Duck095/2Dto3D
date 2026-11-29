@@ -35,11 +35,48 @@ class MeshyHttpTransportTest {
                 .andExpect(method(HttpMethod.POST)).andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer " + SECRET))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(content().string(containsString("\"ai_model\":\"meshy-7.1\"")))
+                .andExpect(content().string(containsString("\"geometry_resolution\":\"standard\"")))
+                .andExpect(content().string(containsString("\"should_texture\":true")))
+                .andExpect(content().string(containsString("\"texture_model\":\"meshy-7\"")))
+                .andExpect(content().string(containsString("\"texture_resolution\":\"2k\"")))
+                .andExpect(content().string(containsString("\"should_remesh\":false")))
+                .andExpect(content().string(not(containsString("\"enable_pbr\":true"))))
+                .andExpect(content().string(not(containsString("\"ultra_mode\":true"))))
                 .andExpect(content().string(containsString("\"target_formats\":[\"glb\"]")))
                 .andExpect(content().string(not(containsString("private prompt"))))
-                .andExpect(content().string(containsString("\"image_urls\":[\"data:image/png;base64,AQID\",\"data:image/png;base64,AQID\",\"data:image/png;base64,AQID\",\"data:image/png;base64,AQID\"]")))
+                .andExpect(content().string(containsString("\"image_urls\":[\"data:image/png;base64,AQ==\",\"data:image/png;base64,Ag==\",\"data:image/png;base64,Aw==\",\"data:image/png;base64,BA==\"]")))
+                .andExpect(content().string(containsString("\"texture_image_urls\":[\"data:image/png;base64,AQ==\",\"data:image/png;base64,Ag==\",\"data:image/png;base64,Aw==\",\"data:image/png;base64,BA==\"]")))
                 .andRespond(withSuccess("{\"result\":\"" + TASK_ID + "\"}", MediaType.APPLICATION_JSON));
         assertThat(new HttpMeshyTransport(builder.build(), settings()).submit(request())).isEqualTo(TASK_ID);
+        server.verify();
+    }
+
+    @Test
+    void stoppedProviderDoesNotSubmitOrPoll() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.meshy.ai");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        HttpMeshyTransport transport = new HttpMeshyTransport(builder.build(), settings(), () -> false);
+
+        assertThatThrownBy(() -> transport.submit(request()))
+                .isInstanceOf(ProviderDispatchPausedException.class).hasMessage("MESHY_DISPATCH_STOPPED");
+        assertThatThrownBy(() -> transport.status(TASK_ID))
+                .isInstanceOf(ProviderDispatchPausedException.class).hasMessage("MESHY_DISPATCH_STOPPED");
+        assertThatThrownBy(() -> transport.result(TASK_ID))
+                .isInstanceOf(ProviderDispatchPausedException.class).hasMessage("MESHY_DISPATCH_STOPPED");
+        server.verify();
+    }
+
+    @Test
+    void providerStateFailureDoesNotSubmit() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.meshy.ai");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        HttpMeshyTransport transport = new HttpMeshyTransport(builder.build(), settings(), () -> {
+            throw new IllegalStateException("provider state unavailable");
+        });
+
+        assertThatThrownBy(() -> transport.submit(request()))
+                .isInstanceOf(ProviderDispatchPausedException.class)
+                .hasMessage("MESHY_DISPATCH_STOPPED");
         server.verify();
     }
 
@@ -51,6 +88,7 @@ class MeshyHttpTransportTest {
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(content().string(containsString("\"ai_model\":\"meshy-6\"")))
                 .andExpect(content().string(containsString("\"should_texture\":false")))
+                .andExpect(content().string(not(containsString("\"texture_resolution\""))))
                 .andRespond(withSuccess("{\"result\":\"" + TASK_ID + "\"}", MediaType.APPLICATION_JSON));
         var modelSettings = settings(); modelSettings.setModel("meshy-6");
         assertThat(new HttpMeshyTransport(builder.build(), modelSettings).submit(request())).isEqualTo(TASK_ID);
@@ -68,13 +106,30 @@ class MeshyHttpTransportTest {
     }
 
     @Test
+    void treatsProviderTaskReferenceAsOpaqueInsteadOfAssumingUuidSyntax() {
+        String opaqueTaskId = "mesh-task.v1-blue";
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.meshy.ai");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.meshy.ai/openapi/v1/multi-image-to-3d/" + opaqueTaskId))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(taskBody("PENDING", null), MediaType.APPLICATION_JSON));
+        HttpMeshyTransport transport = new HttpMeshyTransport(builder.build(), settings());
+
+        assertThat(transport.status(opaqueTaskId))
+                .isEqualTo(MeshyModelProvider.TaskStatus.PENDING);
+        assertThatThrownBy(() -> transport.status("../unexpected"))
+                .isInstanceOf(DesignProviderCallException.class).hasMessage("MESHY_TASK_REFERENCE_INVALID");
+        server.verify();
+    }
+
+    @Test
     void resultDownloadsGlbWithoutForwardingAuthorization() {
         RestClient.Builder builder = RestClient.builder().baseUrl("https://api.meshy.ai");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         byte[] glb = {0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0};
         server.expect(requestTo("https://api.meshy.ai/openapi/v1/multi-image-to-3d/" + TASK_ID))
                 .andExpect(method(HttpMethod.GET)).andRespond(withSuccess(taskBody("SUCCEEDED",
-                        "https://assets.meshy.ai/tasks/test/output/model.glb?Expires=private"), MediaType.APPLICATION_JSON));
+                        "https://assets.meshy.ai/tasks/test/output/model.glb?Expires=private", 30), MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://assets.meshy.ai/tasks/test/output/model.glb?Expires=private"))
                 .andExpect(method(HttpMethod.GET)).andExpect(headerDoesNotExist(HttpHeaders.AUTHORIZATION))
                 .andRespond(withSuccess(glb, MediaType.parseMediaType("model/gltf-binary")));
@@ -82,6 +137,7 @@ class MeshyHttpTransportTest {
         server.verify();
         assertThat(model.mimeType()).isEqualTo("model/gltf-binary");
         assertThat(model.content()).isEqualTo(glb);
+        assertThat(model.reportedUsageUnits()).isEqualTo(30L);
     }
 
     @Test
@@ -134,14 +190,19 @@ class MeshyHttpTransportTest {
     }
 
     private static String taskBody(String status, String url) {
-        return "{\"id\":\"" + TASK_ID + "\",\"status\":\"" + status + "\",\"model_urls\":{\"glb\":"
+        return taskBody(status, url, 30);
+    }
+
+    private static String taskBody(String status, String url, int consumedCredits) {
+        return "{\"id\":\"" + TASK_ID + "\",\"status\":\"" + status + "\",\"consumed_credits\":" + consumedCredits
+                + ",\"model_urls\":{\"glb\":"
                 + (url == null ? "null" : "\"" + url + "\"") + "}}";
     }
 
     private static MeshyModelProvider.ModelRequest request() {
-        List<MeshyModelProvider.ApprovedReference> views = List.of("front", "right", "back", "left").stream()
+        List<MeshyModelProvider.ApprovedReference> views = List.of("front", "left", "right", "back").stream()
                 .map(slot -> new MeshyModelProvider.ApprovedReference(slot, "dsa2:1:" + UUID.randomUUID() + ":" + UUID.randomUUID(),
-                        "a".repeat(64), new byte[]{1, 2, 3})).toList();
+                        "a".repeat(64), new byte[]{(byte) (List.of("front", "left", "right", "back").indexOf(slot) + 1)})).toList();
         return new MeshyModelProvider.ModelRequest(UUID.randomUUID(), "key", "private prompt", views, null);
     }
     private static DesignProviderProperties.Meshy settings() {

@@ -6,9 +6,11 @@ import {
     approveAIStudioProjectModel,
     approveAIStudioProjectReference,
     createAIStudioProject,
+    discardAIStudioProjectConversation,
     generateAIStudioProjectModel,
     generateAIStudioProjectReferences,
     getAIStudioProject,
+    updateAIStudioProjectConversation,
     getAIStudioProjectInputContent,
     getAIStudioProjectHistory,
     getAIStudioProjectModelArtifact,
@@ -16,6 +18,9 @@ import {
     getAIStudioProjectPipeline,
     getAIStudioProjectReferenceView,
     getAIStudioProjectTimeline,
+    createAIStudioModelOperation,
+    finalizeAIStudioDesign,
+    getAIStudioColorPalette,
 } from './aiStudioService.js';
 
 const service = await readFile(new URL('./aiStudioService.js', import.meta.url), 'utf8');
@@ -164,6 +169,35 @@ test('Design Project requests reject HTTP errors from the shared API client', as
     }
 });
 
+test('conversation update carries expected revision, save intent, and idempotency while discard restores the working revision', async () => {
+    const previousAdapter = axiosClient.defaults.adapter;
+    const requests = [];
+    axiosClient.defaults.adapter = async (config) => {
+        requests.push(config);
+        return responseFor(config, { projectId: 'project-1', revision: 4 });
+    };
+    const controller = new AbortController();
+    try {
+        const payload = {
+            productType: 'figure', styleId: 'chibi-collectible', inputMode: 'text',
+            originalIdea: 'A small bird', save: true, expectedRevision: 3,
+        };
+        await updateAIStudioProjectConversation('project-1', payload, [], 'save-exit-key', { signal: controller.signal });
+        await discardAIStudioProjectConversation('project-1', 4, { signal: controller.signal });
+
+        assert.equal(requests[0].method, 'put');
+        assert.equal(requests[0].url, '/ai-studio/projects/project-1/conversation');
+        assert.equal(requests[0].headers.get('Idempotency-Key'), 'save-exit-key');
+        assert.equal(requests[0].signal, controller.signal);
+        assert.deepEqual(JSON.parse(requests[0].data), payload);
+        assert.equal(requests[1].method, 'post');
+        assert.equal(requests[1].url, '/ai-studio/projects/project-1/conversation/discard');
+        assert.deepEqual(JSON.parse(requests[1].data), { expectedRevision: 4 });
+    } finally {
+        axiosClient.defaults.adapter = previousAdapter;
+    }
+});
+
 test('Design Project source input reads use the authenticated owner-scoped content endpoint', async () => {
     const previousAdapter = axiosClient.defaults.adapter;
     let request;
@@ -246,6 +280,48 @@ test('Design Project Print Readiness uses the version scoped authenticated GET r
     } finally {
         axiosClient.defaults.adapter = previousAdapter;
     }
+});
+
+test('model operations use the source-version route and idempotency key', async () => {
+    const previousAdapter = axiosClient.defaults.adapter;
+    let request;
+    const controller = new AbortController();
+    const payload = { operationType: 'RETEXTURE', idempotencyKey: 'color-edit-1', instructions: 'blue ears', options: {}, confirmedPaidOperation: true };
+    axiosClient.defaults.adapter = async (config) => { request = config; return responseFor(config, { operationId: 'operation-1' }); };
+    try {
+        assert.deepEqual(await createAIStudioModelOperation('project/1', 'model/2', payload, 'color-edit-1', { signal: controller.signal }), { operationId: 'operation-1' });
+        assert.equal(request.method, 'post');
+        assert.equal(request.url, '/ai-studio/projects/project%2F1/models/model%2F2/operations');
+        assert.equal(request.headers.get('Idempotency-Key'), 'color-edit-1');
+        assert.equal(request.headers.get('Authorization'), `Bearer ${testAccessToken}`);
+        assert.equal(request.signal, controller.signal);
+    } finally { axiosClient.defaults.adapter = previousAdapter; }
+});
+
+test('final design selection is owner-authenticated and idempotent', async () => {
+    const previousAdapter = axiosClient.defaults.adapter;
+    let request;
+    axiosClient.defaults.adapter = async (config) => { request = config; return responseFor(config, { modelVersionId: 'model-1' }); };
+    try {
+        await finalizeAIStudioDesign('project/1', { modelVersionId: 'model-1', idempotencyKey: 'final-1' }, 'final-1');
+        assert.equal(request.url, '/ai-studio/projects/project%2F1/final-design');
+        assert.equal(request.headers.get('Idempotency-Key'), 'final-1');
+        assert.equal(request.headers.get('Authorization'), `Bearer ${testAccessToken}`);
+    } finally { axiosClient.defaults.adapter = previousAdapter; }
+});
+
+test('shop color guidance reads the existing actual color catalog and carries the abort signal', async () => {
+    const previousAdapter = axiosClient.defaults.adapter;
+    let request;
+    const controller = new AbortController();
+    const colors = [{ colorId: 12, name: 'Blue', hexCode: '#3366aa' }];
+    axiosClient.defaults.adapter = async (config) => { request = config; return responseFor(config, colors); };
+    try {
+        assert.deepEqual(await getAIStudioColorPalette({ signal: controller.signal }), colors);
+        assert.equal(request.url, '/colors/');
+        assert.equal(request.method, 'get');
+        assert.equal(request.signal, controller.signal);
+    } finally { axiosClient.defaults.adapter = previousAdapter; }
 });
 
 test('text Design Project creation sends only project fields, no images, and an authenticated idempotent multipart request', async () => {

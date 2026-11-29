@@ -9,6 +9,26 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DesignProviderAdapterTest {
     @Test
+    void textV2AndAllOtherRequestsDefaultToIndependentViews() {
+        var textV2 = request("text", StyleProfileCatalog.PROFILE_VERSION_V2, List.of(),
+                ReferenceImageProvider.Operation.INITIAL_GENERATION, null, List.of());
+        var textV1 = request("text", "v1", List.of(),
+                ReferenceImageProvider.Operation.INITIAL_GENERATION, null, List.of());
+        var imageV2 = request("image", StyleProfileCatalog.PROFILE_VERSION_V2, List.of(),
+                ReferenceImageProvider.Operation.INITIAL_GENERATION, null, List.of());
+        var multiV2 = request("multi", StyleProfileCatalog.PROFILE_VERSION_V2,
+                List.of(input("first"), input("second")), ReferenceImageProvider.Operation.INITIAL_GENERATION, null, List.of());
+        var editV2 = request("text", StyleProfileCatalog.PROFILE_VERSION_V2, List.of(),
+                ReferenceImageProvider.Operation.REFERENCE_SET_EDITING, UUID.randomUUID(),
+                ReferenceViewSlot.canonicalOrder().stream().map(slot -> input(slot, slot.apiValue())).toList());
+
+        assertThat(textV2.generationStrategy()).isEqualTo(ReferenceImageProvider.GenerationStrategy.INDEPENDENT_VIEWS);
+        assertThat(List.of(textV1, imageV2, multiV2, editV2))
+                .extracting(ReferenceImageProvider.ReferenceImageRequest::generationStrategy)
+                .containsOnly(ReferenceImageProvider.GenerationStrategy.INDEPENDENT_VIEWS);
+    }
+
+    @Test
     void gptImageAdapterReturnsExactlyRequestedSlotsAndRejectsDuplicates() {
         var request = new ReferenceImageProvider.ReferenceImageRequest(UUID.randomUUID(), "stable-job-key",
                 "local prompt", "v1", List.of(), ReferenceViewSlot.canonicalOrder());
@@ -59,5 +79,25 @@ class DesignProviderAdapterTest {
                 UUID.randomUUID(), "incomplete", "prompt", references.subList(0, 3), null)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(fake.submitCalls()).isEqualTo(1);
+    }
+
+    private static ReferenceImageProvider.ReferenceImageRequest request(String inputMode, String profile,
+            List<ReferenceImageProvider.InputArtifact> inputs, ReferenceImageProvider.Operation operation,
+            UUID sourceVersion, List<ReferenceImageProvider.InputArtifact> sourceImages) {
+        var context = new ReferenceImageProvider.DesignContext("revision", 1, "figure", null,
+                "chibi-collectible", inputMode, List.of());
+        return new ReferenceImageProvider.ReferenceImageRequest(UUID.randomUUID(), "strategy-test-" + UUID.randomUUID(),
+                operation, sourceVersion, operation == ReferenceImageProvider.Operation.REFERENCE_SET_EDITING ? "revise" : null,
+                context, "v2 customer prompt", profile, inputs, sourceImages, ReferenceViewSlot.canonicalOrder());
+    }
+
+    private static ReferenceImageProvider.InputArtifact input(String content) {
+        return input(null, content);
+    }
+
+    private static ReferenceImageProvider.InputArtifact input(ReferenceViewSlot slot, String content) {
+        byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return new ReferenceImageProvider.InputArtifact("test-input", "image/png", bytes.length,
+                "a".repeat(64), bytes, slot);
     }
 }

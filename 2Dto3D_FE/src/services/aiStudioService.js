@@ -1,5 +1,6 @@
 import axiosClient from '../config/axiosClient.js';
 import { API_ROUTES } from '../config/apiRoutes.js';
+import { ENDPOINTS } from './api/endpoints.js';
 
 export async function createAIGeneration(data, image, idempotencyKey, options = {}) {
     const formData = new FormData();
@@ -90,6 +91,35 @@ export function getAIStudioProject(projectId, options = {}) {
     return axiosClient.get(projectIdPath(projectId), { signal: options.signal });
 }
 
+export async function updateAIStudioProjectConversation(projectId, data, images = [], idempotencyKey, options = {}) {
+    const imageList = images == null
+        ? []
+        : Array.isArray(images)
+            ? images
+            : typeof images[Symbol.iterator] === 'function' && !(images instanceof Blob)
+                ? Array.from(images)
+                : [images];
+    const config = mutationConfig(idempotencyKey, options);
+    const path = `${projectIdPath(projectId)}/conversation`;
+    if (imageList.length === 0) {
+        return axiosClient.put(path, data, config);
+    }
+    const formData = new FormData();
+    formData.append('data', new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    imageList.forEach((image) => formData.append('images', image));
+    return axiosClient.put(path, formData, {
+        ...config,
+        headers: { ...config.headers, 'Content-Type': 'multipart/form-data' },
+        timeout: 60000,
+    });
+}
+
+export function discardAIStudioProjectConversation(projectId, expectedRevision, options = {}) {
+    return axiosClient.post(`${projectIdPath(projectId)}/conversation/discard`, { expectedRevision }, {
+        signal: options.signal,
+    });
+}
+
 export function getAIStudioProjectHistory(page = 0, size = 20, options = {}) {
     return axiosClient.get(API_ROUTES.aiStudio.projects, {
         params: { page, size },
@@ -157,4 +187,20 @@ export function getAIStudioProjectModelPrintReadiness(projectId, modelVersionId,
         API_ROUTES.aiStudio.projectModelPrintReadiness(projectId, modelVersionId),
         { signal: options.signal },
     );
+}
+
+export function createAIStudioModelOperation(projectId, modelVersionId, data, idempotencyKey, options = {}) {
+    return axiosClient.post(
+        API_ROUTES.aiStudio.projectModelOperations(projectId, modelVersionId),
+        data,
+        mutationConfig(idempotencyKey, options),
+    );
+}
+
+export function finalizeAIStudioDesign(projectId, data, idempotencyKey, options = {}) {
+    return axiosClient.post(API_ROUTES.aiStudio.projectFinalDesign(projectId), data, mutationConfig(idempotencyKey, options));
+}
+
+export function getAIStudioColorPalette(options = {}) {
+    return axiosClient.get(ENDPOINTS.ADMIN_MATERIALS.COLORS, { signal: options.signal });
 }

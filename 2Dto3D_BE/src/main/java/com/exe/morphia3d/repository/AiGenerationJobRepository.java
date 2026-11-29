@@ -22,6 +22,37 @@ public interface AiGenerationJobRepository extends JpaRepository<AiGenerationJob
     @EntityGraph(attributePaths = {"retryOf", "resultModel"})
     Page<AiGenerationJob> findByUser_IdOrderByCreatedAtDescIdDesc(Integer userId, Pageable pageable);
 
+    @Query(value = """
+            SELECT generation_job_id AS "id", status AS "status", created_at AS "createdAt",
+                   updated_at AS "updatedAt", finished_at AS "finishedAt", error_code AS "errorCode",
+                   error_message AS "errorMessage", result_model_id AS "modelId", retry_of AS "retryOf"
+              FROM ai_generation_jobs
+             WHERE user_id = :userId
+             ORDER BY created_at DESC, generation_job_id DESC
+            """,
+            countQuery = "SELECT count(*) FROM ai_generation_jobs WHERE user_id = :userId",
+            nativeQuery = true)
+    Page<AiGenerationJobHistoryProjection> findHistoryProjectionByOwner(
+            @Param("userId") Integer userId, Pageable pageable);
+
+    @Query(value = """
+            SELECT generation_job_id AS "id", status AS "status", created_at AS "createdAt",
+                   updated_at AS "updatedAt", finished_at AS "finishedAt", error_code AS "errorCode",
+                   error_message AS "errorMessage", result_model_id AS "modelId", retry_of AS "retryOf"
+              FROM ai_generation_jobs
+             WHERE generation_job_id = :jobId AND user_id = :userId
+            """, nativeQuery = true)
+    Optional<AiGenerationJobHistoryProjection> findDetailProjectionByIdAndOwner(
+            @Param("jobId") UUID jobId, @Param("userId") Integer userId);
+
+    @Query(value = """
+            SELECT status AS "status", result_artifact_key AS "resultArtifactKey"
+              FROM ai_generation_jobs
+             WHERE generation_job_id = :jobId AND user_id = :userId
+            """, nativeQuery = true)
+    Optional<AiGenerationJobResultProjection> findResultProjectionByIdAndOwner(
+            @Param("jobId") UUID jobId, @Param("userId") Integer userId);
+
     Optional<AiGenerationJob> findByUser_IdAndIdempotencyKey(Integer userId, String idempotencyKey);
 
     Optional<AiGenerationJob> findFirstByProcessingLeaseOwnerAndStatus(String leaseOwner, AiGenerationStatus status);

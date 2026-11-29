@@ -30,7 +30,7 @@ public class DesignProviderProperties {
         private String size = "1024x1024";
         private String quality = "high";
         private Duration connectTimeout = Duration.ofSeconds(5);
-        private Duration responseTimeout = Duration.ofSeconds(90);
+        private Duration responseTimeout = Duration.ofSeconds(180);
         private long maxResponseBytes = 20L * 1024 * 1024;
 
         public boolean isEnabled() { return enabled; }

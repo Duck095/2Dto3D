@@ -298,6 +298,8 @@ function GLBModel({
     onModelLoadState,
     meshAppearances = EMPTY_MESH_APPEARANCES,
     selectedMeshColors = EMPTY_MESH_SELECTIONS,
+    isolationNodeName = null,
+    onNodeNamesReady,
 }) {
     const configureLoader = useCallback(loader => {
         const token = url.startsWith('/api/') ? getStoredToken() : null;
@@ -310,6 +312,29 @@ function GLBModel({
         }
         return prepareGLBModel(gltf.scene, gltf.parser?.associations);
     }, [gltf, requireRenderableGLB]);
+    const originalVisibility = useMemo(() => {
+        const visibility = new Map();
+        preparedModel.model.traverse((child) => visibility.set(child, child.visible));
+        return visibility;
+    }, [preparedModel]);
+
+    useEffect(() => {
+        originalVisibility.forEach((visible, child) => { child.visible = visible; });
+        if (!isolationNodeName) return;
+        const target = preparedModel.model.getObjectByName(isolationNodeName);
+        if (!target) return;
+        const targetBranch = new Set();
+        target.traverse((child) => targetBranch.add(child));
+        const ancestors = new Set();
+        for (let ancestor = target.parent; ancestor; ancestor = ancestor.parent) ancestors.add(ancestor);
+        preparedModel.model.traverse((child) => {
+            if (!originalVisibility.get(child)) {
+                child.visible = false;
+                return;
+            }
+            child.visible = targetBranch.has(child) || ancestors.has(child);
+        });
+    }, [isolationNodeName, originalVisibility, preparedModel]);
 
     useEffect(() => {
         applyMeshAppearanceColors(preparedModel.appearanceTargets, meshAppearances, selectedMeshColors);
@@ -317,13 +342,16 @@ function GLBModel({
 
     useEffect(() => {
         const meshIds = [];
+        const nodeNames = [];
         preparedModel.model.traverse(child => {
+            if (child.name) nodeNames.push(child.name);
             if (child.isMesh && child.name) meshIds.push(child.name);
         });
         onPartsReady?.(meshIds);
+        onNodeNamesReady?.([...new Set(nodeNames)]);
         onModelReady?.(preparedModel.model);
         if (requireRenderableGLB) onModelLoadState?.({ phase: 'ready' });
-    }, [onModelReady, onPartsReady, onModelLoadState, preparedModel, requireRenderableGLB]);
+    }, [onModelReady, onPartsReady, onNodeNamesReady, onModelLoadState, preparedModel, requireRenderableGLB]);
 
     useEffect(() => {
         if (preserveOriginalMaterials) return;
@@ -436,6 +464,7 @@ export default function ThreeDViewer({
     partDefinitions = EMPTY_PARTS,
     onEditModel,
     presentationMode = false,
+    enableCameraControls = false,
     fixedExportFormat,
     allowColorCustomization = true,
     preserveOriginalMaterials = false,
@@ -443,6 +472,7 @@ export default function ThreeDViewer({
     allowDimensionCustomization = true,
     allowSegmentedCustomization = true,
     allowDownload = true,
+    allowAiEdit = true,
     onBeforeDownload,
     maxModelDimensionMm,
     externalPartColors,
@@ -453,21 +483,32 @@ export default function ThreeDViewer({
     onModelLoadState,
     meshAppearances = EMPTY_MESH_APPEARANCES,
     selectedMeshColors = EMPTY_MESH_SELECTIONS,
+    enableSplitPreview = false,
+    splitPreviewParts = EMPTY_PARTS,
 }) {
     const resolvedModelUrl = modelUrl || stlUrl;
-    const isGLBModel = /\.glb(?:$|[?#])/i.test(resolvedModelUrl || '');
+    // The authenticated Backend model endpoint intentionally has no file
+    // extension. Treat it as GLB so the viewer uses GLTFLoader instead of
+    // inferring STL from the URL shape.
+    const isGLBModel = /(?:\.glb|\/model3d)(?:$|[?#])/i.test(resolvedModelUrl || '');
     const hasModel = Boolean(resolvedModelUrl);
+    const cameraControlsEnabled = !presentationMode || enableCameraControls;
     const baseDimensionsCm = useMemo(() => parseDimensionsCm(dimensions), [dimensions]);
     const partCustomizationEnabled = allowSegmentedCustomization && partDefinitions.length > 1;
     const [activeColor, setActiveColor] = useState(modelColor);
     const [customColor, setCustomColor] = useState(modelColor);
     const [activePanel, setActivePanel] = useState(null);
+    const [autoRotateEnabled, setAutoRotateEnabled] = useState(presentationMode || !partCustomizationEnabled);
+    const orbitControlsRef = useRef(null);
+    const autoRotateResumeTimerRef = useRef(null);
     const [productDimensions, setProductDimensions] = useState(baseDimensionsCm);
     const [lockProportions, setLockProportions] = useState(true);
     const [exportFormat, setExportFormat] = useState('stl');
     const [sourceGeometry, setSourceGeometry] = useState(null);
     const [sourceModel, setSourceModel] = useState(null);
     const [detectedPartIds, setDetectedPartIds] = useState([]);
+    const [detectedNodeNames, setDetectedNodeNames] = useState([]);
+    const [isolatedPartNodeName, setIsolatedPartNodeName] = useState('');
     const [selectedPartId, setSelectedPartId] = useState(partDefinitions[0]?.id || null);
     const [partColors, setPartColors] = useState(() => createPartColors(partDefinitions, modelColor));
     const [exportStatus, setExportStatus] = useState('');
@@ -482,12 +523,44 @@ export default function ThreeDViewer({
     }, [loadAttempt, resolvedModelUrl]);
 
     const customParts = partDefinitions.filter(part => !detectedPartIds.length || detectedPartIds.includes(part.id));
+    const availableSplitPreviewParts = !enableSplitPreview
+        ? []
+        : splitPreviewParts.length === 0
+            ? [...new Set(detectedPartIds.filter((nodeName) => typeof nodeName === 'string' && nodeName.trim()))]
+                .map((nodeName) => ({ name: nodeName, nodeName }))
+            : splitPreviewParts.filter((part) => typeof part?.name === 'string' && part.name.trim()
+                && typeof part?.nodeName === 'string' && detectedNodeNames.includes(part.nodeName));
     const selectedPart = customParts.find(part => part.id === selectedPartId) || customParts[0];
     const displayedColor = partCustomizationEnabled && selectedPart
         ? (partColors[selectedPart.id] || activeColor)
         : activeColor;
     const modelScale = getViewerModelScale(baseDimensionsCm, productDimensions)
         || { x: 100, y: 100, z: 100 };
+
+    const clearAutoRotateResumeTimer = useCallback(() => {
+        if (autoRotateResumeTimerRef.current === null) return;
+        clearTimeout(autoRotateResumeTimerRef.current);
+        autoRotateResumeTimerRef.current = null;
+    }, []);
+
+    const pauseAutoRotate = useCallback(() => {
+        clearAutoRotateResumeTimer();
+        setAutoRotateEnabled(false);
+    }, [clearAutoRotateResumeTimer]);
+
+    const scheduleAutoRotateResume = useCallback(() => {
+        clearAutoRotateResumeTimer();
+        if (!enableCameraControls) return;
+        autoRotateResumeTimerRef.current = setTimeout(() => {
+            autoRotateResumeTimerRef.current = null;
+            setAutoRotateEnabled(true);
+        }, 3000);
+    }, [clearAutoRotateResumeTimer, enableCameraControls]);
+
+    useEffect(() => {
+        setAutoRotateEnabled(presentationMode || !partCustomizationEnabled);
+        return clearAutoRotateResumeTimer;
+    }, [clearAutoRotateResumeTimer, partCustomizationEnabled, presentationMode, resolvedModelUrl]);
 
     function emitCustomizationChange(overrides = {}) {
         const customization = {
@@ -508,12 +581,28 @@ export default function ThreeDViewer({
         emitCustomizationChange({ modelScale: getViewerModelScale(baseDimensionsCm, baseDimensionsCm) });
     }
 
+    function resetCameraView() {
+        pauseAutoRotate();
+        orbitControlsRef.current?.reset();
+        orbitControlsRef.current?.update();
+        scheduleAutoRotateResume();
+    }
+
     useEffect(() => {
         setSourceGeometry(null);
         setSourceModel(null);
+        setDetectedPartIds([]);
+        setDetectedNodeNames([]);
+        setIsolatedPartNodeName('');
         setExportStatus('');
         setExportFormat(isGLBModel ? 'glb' : 'stl');
     }, [isGLBModel, resolvedModelUrl]);
+
+    useEffect(() => {
+        if (!availableSplitPreviewParts.some((part) => part.nodeName === isolatedPartNodeName)) {
+            setIsolatedPartNodeName('');
+        }
+    }, [availableSplitPreviewParts, isolatedPartNodeName]);
 
     useEffect(() => {
         if (fixedExportFormat) setExportFormat(fixedExportFormat);
@@ -600,6 +689,7 @@ export default function ThreeDViewer({
     }
 
     function requestAiEdit() {
+        if (!allowAiEdit) return;
         if (!editPrompt.trim() && !referenceImage) {
             setExportStatus('Nhập mô tả hoặc chọn ảnh tham chiếu.');
             return;
@@ -733,29 +823,64 @@ export default function ThreeDViewer({
     return (
         <div className="w-full h-full relative overflow-hidden rounded-2xl border border-white/25 bg-slate-950/15 backdrop-blur-sm">
 
-            {/* Controls hint */}
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-3 text-xs text-white/60 font-medium pointer-events-none">
+            {/* Controls are disabled in presentation mode, so avoid showing interaction instructions there. */}
+            {!presentationMode && <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-3 rounded-full border border-white/15 bg-slate-950/80 px-3 py-2 text-xs text-white font-medium shadow-md pointer-events-none">
                 <span className="flex items-center gap-1">
                     <span className="material-symbols-outlined text-[14px]">mouse</span>
                     Kéo để xoay
                 </span>
-                <span className="w-px h-3 bg-white/20" />
+                <span className="w-px h-3 bg-white/30" />
                 <span className="flex items-center gap-1">
                     <span className="material-symbols-outlined text-[14px]">scroll</span>
                     Cuộn để zoom
                 </span>
-                <span className="w-px h-3 bg-white/20" />
+                <span className="w-px h-3 bg-white/30" />
                 <span className="flex items-center gap-1">
                     <span className="material-symbols-outlined text-[14px]">pan_tool</span>
                     Chuột phải để pan
                 </span>
-            </div>
+            </div>}
 
-            {/* 3D badge */}
-            <div className="absolute top-3 right-3 z-10 bg-brand-primary/80 backdrop-blur text-white text-xs font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
+            {/* 3D badge duplicates the surrounding verified-state header in presentation mode. */}
+            {!presentationMode && <div className="absolute top-3 right-3 z-10 bg-brand-primary/95 backdrop-blur text-white text-xs font-bold px-2.5 py-1 rounded-full flex items-center gap-1 shadow-md">
                 <span className="material-symbols-outlined text-[13px]" style={{ fontVariationSettings: "'FILL' 1" }}>view_in_ar</span>
                 3D
-            </div>
+            </div>}
+
+            {enableCameraControls && hasModel && <div
+                className="ai-studio-viewer-controls absolute top-3 right-3 z-30 flex items-center gap-2 rounded-xl border border-white/15 bg-slate-950/80 p-2 text-white shadow-lg backdrop-blur"
+                role="group"
+                aria-label="Điều khiển góc nhìn mô hình"
+            >
+                <button
+                    type="button"
+                    aria-label="Đặt lại góc nhìn"
+                    title="Đặt lại góc nhìn"
+                    onClick={resetCameraView}
+                    className="flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition-colors hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-200"
+                >
+                    <span className="material-symbols-outlined text-base" aria-hidden="true">restart_alt</span>
+                    Đặt lại
+                </button>
+            </div>}
+
+            {enableSplitPreview && availableSplitPreviewParts.length > 0 && <div
+                className="absolute top-14 right-3 z-30 flex items-center gap-2 rounded-xl border border-white/15 bg-slate-950/80 p-2 text-white shadow-lg backdrop-blur"
+            >
+                <label className="flex items-center gap-2 text-xs font-semibold" htmlFor="ai-studio-split-preview-select">
+                    <span>Xem phần</span>
+                    <select
+                        id="ai-studio-split-preview-select"
+                        aria-label="Chế độ xem phần đã tách"
+                        value={isolatedPartNodeName}
+                        onChange={(event) => setIsolatedPartNodeName(event.target.value)}
+                        className="max-w-44 rounded-md bg-slate-800 px-2 py-1.5 text-white"
+                    >
+                        <option value="">Lắp ráp</option>
+                        {availableSplitPreviewParts.map((part) => <option key={part.nodeName} value={part.nodeName}>{part.name}</option>)}
+                    </select>
+                </label>
+            </div>}
 
             {/* ── Color picker panel ── */}
             <div className={`absolute bottom-4 left-1/2 -translate-x-1/2 z-20 ${presentationMode ? 'hidden' : ''}`}>
@@ -903,7 +1028,7 @@ export default function ThreeDViewer({
                                     {activePanel === 'color' && 'Màu từng chi tiết'}
                                     {activePanel === 'size' && 'Kích thước'}
                                     {activePanel === 'download' && 'Tải mô hình'}
-                                    {activePanel === 'edit' && 'Chỉnh bằng AI'}
+                                    {activePanel === 'edit' && allowAiEdit && 'Chỉnh bằng AI'}
                                     {activePanel === 'text' && 'Chỉnh bằng văn bản'}
                                     {activePanel === 'image' && 'Chỉnh bằng ảnh'}
                                 </p>
@@ -1022,7 +1147,7 @@ export default function ThreeDViewer({
                                 </div>
                             )}
 
-                            {activePanel === 'edit' && (
+                            {activePanel === 'edit' && allowAiEdit && (
                                 <div className="mb-3 grid grid-cols-2 rounded-xl bg-white/5 p-1">
                                     <button type="button" onClick={() => setEditMode('text')} className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold ${editMode === 'text' ? 'bg-brand-primary text-white' : 'text-white/50 hover:text-white'}`}>
                                         <span className="material-symbols-outlined text-[15px]">text_fields</span>
@@ -1035,7 +1160,7 @@ export default function ThreeDViewer({
                                 </div>
                             )}
 
-                            {activePanel === 'edit' && editMode === 'text' && (
+                            {activePanel === 'edit' && allowAiEdit && editMode === 'text' && (
                                 <div className="space-y-2">
                                     <textarea value={editPrompt} onChange={event => setEditPrompt(event.target.value)} placeholder="Mô tả thay đổi cho mô hình..." className="h-24 w-full resize-none rounded-xl border border-white/10 bg-white/5 p-3 text-xs text-white outline-none placeholder:text-white/35 focus:border-brand-primary" />
                                     <button type="button" onClick={requestAiEdit} className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand-primary py-2.5 text-[12px] font-bold text-white hover:bg-brand-hover">
@@ -1045,7 +1170,7 @@ export default function ThreeDViewer({
                                 </div>
                             )}
 
-                            {activePanel === 'edit' && editMode === 'image' && (
+                            {activePanel === 'edit' && allowAiEdit && editMode === 'image' && (
                                 <div className="space-y-2">
                                     <label className="flex min-h-24 cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-dashed border-white/20 bg-white/5 hover:border-brand-light">
                                         {referenceImage ? <img src={referenceImage} alt="Ảnh tham chiếu" className="h-24 w-full object-cover" /> : <span className="material-symbols-outlined text-[28px] text-white/50">add_photo_alternate</span>}
@@ -1072,6 +1197,7 @@ export default function ThreeDViewer({
                             (tool.id !== 'color' || allowColorCustomization)
                             && (tool.id !== 'size' || allowDimensionCustomization)
                             && (tool.id !== 'download' || allowDownload)
+                            && (tool.id !== 'edit' || allowAiEdit)
                         )).map(tool => (
                             <button
                                 key={tool.id}
@@ -1145,6 +1271,8 @@ export default function ThreeDViewer({
                                     onModelLoadState={onModelLoadState}
                                     meshAppearances={meshAppearances}
                                     selectedMeshColors={selectedMeshColors}
+                                    isolationNodeName={isolatedPartNodeName || null}
+                                    onNodeNamesReady={setDetectedNodeNames}
                                 />
                             ) : (
                                 <STLModel
@@ -1174,15 +1302,20 @@ export default function ThreeDViewer({
 
                 {/* Orbit controls */}
                 <OrbitControls
-                    enableDamping={!presentationMode}
+                    key={`${resolvedModelUrl || 'empty'}:${loadAttempt}`}
+                    ref={orbitControlsRef}
+                    target={[0, 0, 0]}
+                    enableDamping={cameraControlsEnabled}
                     dampingFactor={0.08}
-                    minDistance={2}
+                    minDistance={enableCameraControls ? 3 : 2}
                     maxDistance={10}
-                    enablePan={!presentationMode}
-                    enableRotate={!presentationMode}
-                    enableZoom={!presentationMode}
-                    autoRotate={presentationMode || !partCustomizationEnabled}
+                    enablePan={cameraControlsEnabled}
+                    enableRotate={cameraControlsEnabled}
+                    enableZoom={cameraControlsEnabled}
+                    autoRotate={autoRotateEnabled}
                     autoRotateSpeed={1.2}
+                    onStart={enableCameraControls ? pauseAutoRotate : undefined}
+                    onEnd={enableCameraControls ? scheduleAutoRotateResume : undefined}
                 />
             </Canvas>
             </ModelErrorBoundary>

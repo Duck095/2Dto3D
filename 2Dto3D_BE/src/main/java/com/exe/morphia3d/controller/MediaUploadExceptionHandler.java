@@ -47,11 +47,14 @@ public class MediaUploadExceptionHandler {
     ResponseEntity<ProductApiErrorResponse> handleStorage(MediaStorageException exception) {
         HttpStatus status = switch (exception.getReason()) {
             case PROVIDER_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+            case INPUT_TOO_LARGE -> HttpStatus.PAYLOAD_TOO_LARGE;
             case INPUT_STREAM_FAILURE -> HttpStatus.BAD_REQUEST;
             case INVALID_PROVIDER_RESPONSE, IDENTITY_MISMATCH, UNSUPPORTED_IDENTITY -> HttpStatus.BAD_GATEWAY;
         };
         String message = status == HttpStatus.SERVICE_UNAVAILABLE
                 ? "Media storage is temporarily unavailable"
+                : status == HttpStatus.PAYLOAD_TOO_LARGE
+                    ? "The upload exceeds the configured file size limit"
                 : status == HttpStatus.BAD_REQUEST
                     ? "The uploaded media could not be read"
                     : "Media storage returned an invalid response";

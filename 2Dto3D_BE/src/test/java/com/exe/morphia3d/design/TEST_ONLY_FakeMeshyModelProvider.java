@@ -61,9 +61,21 @@ public final class TEST_ONLY_FakeMeshyModelProvider implements MeshyModelProvide
     public String submittedTaskReference() { return submittedTaskReference; }
 
     private byte[] validGlb() {
-        byte[] json = "{\"asset\":{\"version\":\"2.0\"}}".getBytes(StandardCharsets.UTF_8);
+        byte[] json = ("{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
+                + "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+                + "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+                + "\"buffers\":[{\"byteLength\":36}],"
+                + "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36,\"target\":34962}],"
+                + "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+                + "\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}]}")
+                .getBytes(StandardCharsets.UTF_8);
+        ByteBuffer binary = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN);
+        binary.putFloat(0).putFloat(0).putFloat(0);
+        binary.putFloat(1).putFloat(0).putFloat(0);
+        binary.putFloat(0).putFloat(1).putFloat(0);
         int paddedJsonLength = (json.length + 3) & ~3;
-        int totalLength = 12 + 8 + paddedJsonLength;
+        int paddedBinaryLength = (binary.capacity() + 3) & ~3;
+        int totalLength = 12 + 8 + paddedJsonLength + 8 + paddedBinaryLength;
         ByteBuffer glb = ByteBuffer.allocate(totalLength).order(ByteOrder.LITTLE_ENDIAN);
         glb.putInt(0x46546c67); // glTF magic
         glb.putInt(2);
@@ -71,7 +83,10 @@ public final class TEST_ONLY_FakeMeshyModelProvider implements MeshyModelProvide
         glb.putInt(paddedJsonLength);
         glb.putInt(0x4e4f534a); // JSON chunk type
         glb.put(json);
-        while (glb.position() < totalLength) glb.put((byte) ' ');
+        while (glb.position() < 20 + paddedJsonLength) glb.put((byte) ' ');
+        glb.putInt(paddedBinaryLength);
+        glb.putInt(0x004e4942); // BIN chunk type
+        glb.put(binary.array());
         return glb.array();
     }
 }

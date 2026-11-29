@@ -1,4 +1,5 @@
 import { getStylesForProduct } from './studioPresentation.js';
+import { normalizeDesignInputMode } from './inputMode.js';
 
 const PRODUCT_TYPES = new Set(['keychain', 'night-light', 'figure']);
 const KEYCHAIN_VARIANTS = new Set(['ordinary', 'click']);
@@ -254,14 +255,15 @@ export function resolveDesignProject(project, projectId) {
     if (responseProjectId !== undefined && responseProjectId !== null
         && (typeof responseProjectId !== 'string' || responseProjectId.trim() !== projectId.trim())) return null;
     if (!PRODUCT_TYPES.has(project.productType)) return null;
-    if (!['text', 'image', 'multi'].includes(project.inputMode)) return null;
+    const inputMode = normalizeDesignInputMode(project.inputMode);
+    if (!inputMode) return null;
     if (project.productType === 'keychain' && !KEYCHAIN_VARIANTS.has(project.keychainVariant)) return null;
     if (!getStylesForProduct(project.productType, project.keychainVariant).some((style) => style.id === project.styleId)) {
         return null;
     }
     if (typeof project.status !== 'string' || !project.status.trim()) return null;
-    if (project.inputMode === 'text' && (typeof project.originalIdea !== 'string' || !project.originalIdea.trim())) return null;
-    if (project.inputMode !== 'text' && project.originalIdea != null && typeof project.originalIdea !== 'string') return null;
+    if (inputMode === 'text' && (typeof project.originalIdea !== 'string' || !project.originalIdea.trim())) return null;
+    if (inputMode !== 'text' && project.originalIdea != null && typeof project.originalIdea !== 'string') return null;
     const inputs = project.inputs === undefined ? [] : project.inputs;
     if (!Array.isArray(inputs) || inputs.some((input) => !input || typeof input !== 'object'
         || typeof input.inputId !== 'string' || !input.inputId.trim()
@@ -274,17 +276,17 @@ export function resolveDesignProject(project, projectId) {
     const orderedInputs = [...inputs].sort((left, right) => left.order - right.order);
     if (orderedInputs.some((input, index) => input.order !== index)
         || new Set(orderedInputs.map((input) => input.inputId)).size !== orderedInputs.length) return null;
-    if (project.inputMode === 'text' && orderedInputs.length > 0) return null;
-    if (project.inputMode === 'image' && orderedInputs.length > 1) return null;
-    if (project.inputMode === 'multi' && orderedInputs.length > 8) return null;
+    if (inputMode === 'text' && orderedInputs.length > 0) return null;
+    if (inputMode === 'image' && orderedInputs.length > 1) return null;
+    if (inputMode === 'multi' && orderedInputs.length > 8) return null;
 
-    const responseClientSlots = project.clientSlots ?? (project.inputMode === 'multi' && orderedInputs.length > 0
+    const responseClientSlots = project.clientSlots ?? (inputMode === 'multi' && orderedInputs.length > 0
         ? orderedInputs.map((input) => input.clientSlot)
         : undefined);
-    const responseViewHints = project.viewHints ?? (project.inputMode === 'multi' && orderedInputs.length > 0
+    const responseViewHints = project.viewHints ?? (inputMode === 'multi' && orderedInputs.length > 0
         ? orderedInputs.map((input) => input.viewHint)
         : undefined);
-    if (project.inputMode === 'multi') {
+    if (inputMode === 'multi') {
         if (responseClientSlots !== undefined && !isValidProjectSlotList(responseClientSlots)) return null;
         if (responseViewHints !== undefined && !isValidProjectViewHints(responseViewHints)) return null;
         if (Array.isArray(responseClientSlots) && Array.isArray(responseViewHints)
@@ -293,17 +295,30 @@ export function resolveDesignProject(project, projectId) {
             || orderedInputs.some((input, index) => input.clientSlot !== responseClientSlots[index]))) return null;
     }
 
+    const revisionFields = ['workingRevision', 'revision'];
+    if (revisionFields.some((field) => project[field] !== undefined && project[field] !== null
+        && (!Number.isSafeInteger(project[field]) || project[field] < 1))) return null;
+    if (project.savedRevision !== undefined && project.savedRevision !== null
+        && (!Number.isSafeInteger(project.savedRevision) || project.savedRevision < 1)) return null;
+    if (project.historyVisible !== undefined && typeof project.historyVisible !== 'boolean') return null;
+    if (project.activeWork !== undefined && typeof project.activeWork !== 'boolean') return null;
+
     return {
         projectId: typeof responseProjectId === 'string' ? responseProjectId.trim() : projectId.trim(),
         productType: project.productType,
         ...(project.productType === 'keychain' ? { keychainVariant: project.keychainVariant } : {}),
         styleId: project.styleId,
-        inputMode: project.inputMode,
+        inputMode,
         status: project.status,
         inputs: orderedInputs,
         ...(typeof project.originalIdea === 'string' && project.originalIdea.trim() ? { originalIdea: project.originalIdea } : {}),
-        ...(project.inputMode === 'multi' && Array.isArray(responseClientSlots) ? { clientSlots: [...responseClientSlots] } : {}),
-        ...(project.inputMode === 'multi' && Array.isArray(responseViewHints) ? { viewHints: [...responseViewHints] } : {}),
+        ...(project.workingRevision !== undefined ? { workingRevision: project.workingRevision } : {}),
+        ...(project.savedRevision !== undefined ? { savedRevision: project.savedRevision } : {}),
+        ...(project.revision !== undefined ? { revision: project.revision } : {}),
+        ...(project.historyVisible !== undefined ? { historyVisible: project.historyVisible } : {}),
+        ...(project.activeWork !== undefined ? { activeWork: project.activeWork } : {}),
+        ...(inputMode === 'multi' && Array.isArray(responseClientSlots) ? { clientSlots: [...responseClientSlots] } : {}),
+        ...(inputMode === 'multi' && Array.isArray(responseViewHints) ? { viewHints: [...responseViewHints] } : {}),
     };
 }
 

@@ -5,6 +5,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 class DesignProviderConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -63,7 +64,8 @@ class DesignProviderConfigurationTest {
 
     @Test
     void explicitlyConfiguredProvidersSelectHttpTransportsWithoutCallingNetwork() {
-        runner.withPropertyValues(
+        runner.withBean(AiProviderOperationalStateService.class, () -> mock(AiProviderOperationalStateService.class))
+                .withPropertyValues(
                         "ai-studio.providers.gpt-image.enabled=true",
                         "ai-studio.providers.gpt-image.api-key=test-only-openai",
                         "ai-studio.providers.gpt-image.model=gpt-image-2.6-flare",

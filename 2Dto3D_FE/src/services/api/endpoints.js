@@ -21,6 +21,7 @@ export const ENDPOINTS = Object.freeze({
   PRODUCTS: Object.freeze({
     LIST: '/products',
     DETAIL: (id) => `/products/${encodeURIComponent(id)}`,
+    MODEL3D: (id) => `/products/${encodeURIComponent(id)}/model3d`,
   }),
 
   ESTIMATES: Object.freeze({ CREATE: '/price-estimates', OPTIONS: '/price-estimates/options' }),
@@ -75,6 +76,7 @@ export const ENDPOINTS = Object.freeze({
     MESH_STRUCTURE: (id) => `/admin/products/${encodeURIComponent(id)}/mesh-structure`,
     MESH_CONFIGURATIONS: (id) => `/admin/products/${encodeURIComponent(id)}/mesh-configurations`,
     PRINT_ASSETS: (id) => `/admin/products/${encodeURIComponent(id)}/print-assets`,
+    MODEL_PREVIEW: (id) => `/admin/products/${encodeURIComponent(id)}/model-preview`,
   }),
 
   ADMIN_MATERIALS: Object.freeze({

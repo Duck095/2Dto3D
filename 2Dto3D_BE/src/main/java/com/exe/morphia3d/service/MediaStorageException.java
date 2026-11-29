@@ -7,6 +7,7 @@ public class MediaStorageException extends RuntimeException {
         INVALID_PROVIDER_RESPONSE,
         IDENTITY_MISMATCH,
         UNSUPPORTED_IDENTITY,
+        INPUT_TOO_LARGE,
         INPUT_STREAM_FAILURE
     }
 
@@ -33,6 +34,9 @@ public class MediaStorageException extends RuntimeException {
         }
         if (reason == Reason.UNSUPPORTED_IDENTITY) {
             return "Stored media identity is not valid for this provider operation";
+        }
+        if (reason == Reason.INPUT_TOO_LARGE) {
+            return "Media input exceeds the configured upload size limit";
         }
         return "Media input could not be read";
     }

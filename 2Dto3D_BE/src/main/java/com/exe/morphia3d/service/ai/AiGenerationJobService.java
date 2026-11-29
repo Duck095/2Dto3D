@@ -6,6 +6,8 @@ import com.exe.morphia3d.entity.AiGenerationJob;
 import com.exe.morphia3d.entity.User;
 import com.exe.morphia3d.enums.AiGenerationStatus;
 import com.exe.morphia3d.repository.AiGenerationJobRepository;
+import com.exe.morphia3d.repository.AiGenerationJobHistoryProjection;
+import com.exe.morphia3d.repository.AiGenerationJobResultProjection;
 import com.exe.morphia3d.repository.UserRepository;
 import com.exe.morphia3d.security.UserPrincipal;
 import com.exe.morphia3d.service.MediaValidationService;
@@ -53,6 +55,8 @@ public class AiGenerationJobService {
         Integer ownerId = requireOwner(principal);
         idempotencyKey = idempotencyKey == null ? null : idempotencyKey.trim();
         validateRequest(request, image, idempotencyKey);
+        // Fail closed before reading protected idempotency columns when the legacy provider is disabled.
+        requireReady();
         byte[] imageBytes = readImage(image);
         String hash = requestHash(request, imageBytes);
 
@@ -65,7 +69,6 @@ public class AiGenerationJobService {
                 }
                 return toResponse(prior);
             }
-            requireReady();
             checkAndRecordRateLimit(ownerId);
         }
 
@@ -104,12 +107,12 @@ public class AiGenerationJobService {
     }
 
     public AiGenerationJobResponse findForOwner(UUID id, Integer ownerId) {
-        return jobs.findByIdAndUser_Id(id, ownerId).map(this::toResponse)
+        return jobs.findDetailProjectionByIdAndOwner(id, ownerId).map(this::toResponse)
                 .orElseThrow(() -> new AiGenerationException("AI_GENERATION_NOT_FOUND"));
     }
 
     public Page<AiGenerationJobResponse> history(Integer ownerId, Pageable pageable) {
-        return jobs.findByUser_IdOrderByCreatedAtDescIdDesc(ownerId, pageable).map(this::toResponse);
+        return jobs.findHistoryProjectionByOwner(ownerId, pageable).map(this::toResponse);
     }
 
     public AiGenerationJobResponse retry(UUID id, UserPrincipal principal, String idempotencyKey) {
@@ -118,6 +121,8 @@ public class AiGenerationJobService {
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 128) {
             throw new AiGenerationException("AI_INVALID_IDEMPOTENCY_KEY");
         }
+        // Do not load a full protected entity before discovering the provider is unavailable.
+        requireReady();
         AiGenerationJob source = jobs.findByIdAndUser_Id(id, ownerId)
                 .orElseThrow(() -> new AiGenerationException("AI_GENERATION_NOT_FOUND"));
         if (source.getStatus() != AiGenerationStatus.FAILED) {
@@ -131,7 +136,6 @@ public class AiGenerationJobService {
                 }
                 return toResponse(existing);
             }
-            requireReady();
             checkAndRecordRateLimit(ownerId);
         }
         AiGenerationJob retry = AiGenerationJob.builder()
@@ -159,12 +163,21 @@ public class AiGenerationJobService {
     }
 
     public InputStream openResultForOwner(UUID id, Integer ownerId) {
-        AiGenerationJob job = jobs.findByIdAndUser_Id(id, ownerId)
+        AiGenerationJobResultProjection job = jobs.findResultProjectionByIdAndOwner(id, ownerId)
                 .orElseThrow(() -> new AiGenerationException("AI_GENERATION_NOT_FOUND"));
-        if (job.getStatus() != AiGenerationStatus.COMPLETED || job.getResultArtifactKey() == null) {
+        if (!AiGenerationStatus.COMPLETED.name().equals(job.getStatus()) || job.getResultArtifactKey() == null) {
             throw new AiGenerationException("AI_RESULT_NOT_READY");
         }
         return artifacts.openResult(job.getResultArtifactKey());
+    }
+
+    AiGenerationJobResponse toResponse(AiGenerationJobHistoryProjection job) {
+        AiGenerationStatus status = AiGenerationStatus.valueOf(job.getStatus());
+        return new AiGenerationJobResponse(job.getId(), status, job.getCreatedAt(), job.getUpdatedAt(),
+                job.getFinishedAt(), job.getErrorCode(), job.getErrorMessage(), job.getModelId(),
+                status == AiGenerationStatus.COMPLETED
+                        ? "/api/ai-studio/generations/" + job.getId() + "/result" : null,
+                job.getRetryOf());
     }
 
     AiGenerationJobResponse toResponse(AiGenerationJob job) {

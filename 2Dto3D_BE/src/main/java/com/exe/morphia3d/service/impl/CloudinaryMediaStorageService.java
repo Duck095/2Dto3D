@@ -17,9 +17,12 @@ import com.exe.morphia3d.service.ValidatedMedia;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.FilterInputStream;
+import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -33,6 +36,7 @@ import static com.exe.morphia3d.service.MediaStorageException.Reason.UNSUPPORTED
 public class CloudinaryMediaStorageService implements MediaStorageService {
 
     private static final String CLOUDINARY_DELIVERY_HOST = "res.cloudinary.com";
+    private static final long MAX_SDK_UPLOAD_BYTES = 50L * 1024 * 1024;
 
     public enum FolderPolicy {
         DEFAULT,
@@ -74,13 +78,16 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
 
         try (InputStream input = new LocalMediaInputStream(multipartInput)) {
             Map<?, ?> response;
+            Path stagedFile = stageForSdk(input, media.byteCount(), media.format());
             try {
-                response = cloudinary.uploader().upload(input, uploadOptions(intent));
+                response = cloudinary.uploader().upload(stagedFile.toFile(), uploadOptions(intent));
             } catch (IOException exception) {
                 if (hasLocalReadFailure(exception)) {
                     throw new MediaStorageException(INPUT_STREAM_FAILURE);
                 }
                 throw new MediaStorageException(PROVIDER_UNAVAILABLE);
+            } finally {
+                deleteStagedFile(stagedFile);
             }
             return parseUploadResponse(intent, media, response);
         } catch (MediaStorageException exception) {
@@ -124,6 +131,44 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                 || !isExpectedFormat(intent.mediaKind(), media.format())) {
             throw new MediaStorageException(UNSUPPORTED_IDENTITY);
         }
+        if (media.byteCount() > MAX_SDK_UPLOAD_BYTES) {
+            throw new MediaStorageException(MediaStorageException.Reason.INPUT_TOO_LARGE);
+        }
+    }
+
+    private Path stageForSdk(InputStream input, long expectedBytes, String format) throws IOException {
+        String extension = normalizeFormat(format);
+        Path stagedFile = Files.createTempFile("2dto3d-cloudinary-", "." + extension);
+        boolean staged = false;
+        try (OutputStream output = Files.newOutputStream(stagedFile)) {
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                if (read > expectedBytes - total || read > MAX_SDK_UPLOAD_BYTES - total) {
+                    throw new LocalMediaReadException();
+                }
+                output.write(buffer, 0, read);
+                total += read;
+            }
+            if (total != expectedBytes) {
+                throw new LocalMediaReadException();
+            }
+            staged = true;
+            return stagedFile;
+        } finally {
+            if (!staged) {
+                deleteStagedFile(stagedFile);
+            }
+        }
+    }
+
+    private void deleteStagedFile(Path stagedFile) {
+        try {
+            Files.deleteIfExists(stagedFile);
+        } catch (IOException exception) {
+            stagedFile.toFile().deleteOnExit();
+        }
     }
 
     private Map<String, Object> uploadOptions(MediaUploadIntent intent) {
@@ -158,7 +203,9 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
         String publicId = requiredString(response, "public_id");
         String resourceType = requiredString(response, "resource_type");
         String deliveryType = requiredString(response, "type");
-        String format = requiredString(response, "format").toLowerCase(Locale.ROOT);
+        String format = response.containsKey("format")
+                ? requiredString(response, "format").toLowerCase(Locale.ROOT)
+                : missingRawFormat(intent, media);
         long byteCount = requiredLong(response, "bytes");
         long version = requiredLong(response, "version");
         String secureUrl = requiredString(response, "secure_url");
@@ -183,6 +230,10 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
 
     private void validateSecureUrl(String value, MediaUploadIntent intent, String resourceType,
                                    String deliveryType, String format, long version) {
+        if ("authenticated".equals(deliveryType)) {
+            validateAuthenticatedSecureUrl(value, intent, resourceType, version);
+            return;
+        }
         try {
             URI uri = new URI(value);
             String publicIdPath = intent.mediaKind() == MediaKind.IMAGE
@@ -194,6 +245,29 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                     || (uri.getPort() != -1 && uri.getPort() != 443)
                     || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
                     || !expectedPath.equals(uri.getPath())) {
+                throw new MediaStorageException(IDENTITY_MISMATCH);
+            }
+        } catch (URISyntaxException exception) {
+            throw new MediaStorageException(INVALID_PROVIDER_RESPONSE);
+        }
+    }
+
+    private void validateAuthenticatedSecureUrl(String value, MediaUploadIntent intent,
+                                                String resourceType, long version) {
+        try {
+            URI uri = new URI(value);
+            String path = uri.getPath();
+            String prefix = "/" + cloudName() + "/" + resourceType + "/authenticated/";
+            String suffix = "/v" + version + "/" + intent.publicId();
+            if (!"https".equalsIgnoreCase(uri.getScheme())
+                    || !CLOUDINARY_DELIVERY_HOST.equalsIgnoreCase(uri.getHost())
+                    || (uri.getPort() != -1 && uri.getPort() != 443)
+                    || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
+                    || !"raw".equals(resourceType) || !path.startsWith(prefix) || !path.endsWith(suffix)) {
+                throw new MediaStorageException(IDENTITY_MISMATCH);
+            }
+            String signatureSegment = path.substring(prefix.length(), path.length() - suffix.length());
+            if (!signatureSegment.matches("s--[A-Za-z0-9_-]{8,}--")) {
                 throw new MediaStorageException(IDENTITY_MISMATCH);
             }
         } catch (URISyntaxException exception) {
@@ -278,6 +352,15 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
     private String normalizeFormat(String value) {
         String normalized = value.trim().toLowerCase(Locale.ROOT);
         return "jpg".equals(normalized) ? "jpeg" : normalized;
+    }
+
+    private String missingRawFormat(MediaUploadIntent intent, ValidatedMedia media) {
+        String format = normalizeFormat(media.format());
+        if (!"raw".equals(intent.resourceType()) || !isExpectedFormat(intent.mediaKind(), format)
+                || !intent.publicId().endsWith("." + format)) {
+            throw new MediaStorageException(INVALID_PROVIDER_RESPONSE);
+        }
+        return format;
     }
 
     private String expectedResourceType(MediaKind kind) {

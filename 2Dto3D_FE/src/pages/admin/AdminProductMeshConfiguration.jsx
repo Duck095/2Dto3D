@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { Box3, Box3Helper, MathUtils, Vector3 } from 'three';
+import { createColorizedMeshPreview, findMappedOccurrenceIdentity } from '../../features/admin/products/adminProductMeshPreview.js';
 import { useAuth } from '../../context/AuthContext';
-import { getAdminProductMeshConfiguration, getAdminProductMeshStructure, listAdminMaterials, putAdminProductMeshConfiguration } from '../../features/admin/products/adminProductApi';
+import { getAdminProductMeshConfiguration, getAdminProductMeshStructure, getAdminProductMeshResources, getAdminMeshLoadErrorMessage, listAdminMaterials, putAdminProductMeshConfiguration } from '../../features/admin/products/adminProductApi';
 import { buildMeshConfigurationPayload, classifyAdminApiError, isLocalPreviewProvenanceCurrent, mapBackendOccurrencesToLocalMeshes, meshConfigurationColorsExist } from '../../features/admin/products/adminProductContract';
 
 const identityKey = item => `${item.nodeIndex}:${item.meshIndex}:${item.primitiveIndex}`;
@@ -68,7 +69,8 @@ function MeshPreviewScene({ gltf, mappedObjects, selectedIdentity, onSelect }) {
     <ambientLight intensity={1.25} /><directionalLight position={[4, 6, 5]} intensity={1.1} />
     <primitive object={gltf.scene} onClick={event => {
       event.stopPropagation();
-      for (const [identity, object] of mappedObjects) if (object === event.object) { onSelect(identity); break; }
+      const identity = findMappedOccurrenceIdentity(mappedObjects, event.object);
+      if (identity) onSelect(identity);
     }} />
     {selected && <SelectionBounds object={selected} />}
     <OrbitControls ref={controls} makeDefault />
@@ -109,7 +111,7 @@ function configurationMatchesDraft(configuration, draft) {
 export default function AdminProductMeshConfiguration({ productId, backendProduct, canPreviewGltf, publishedPreviewGltf, onPreviewProvenanceObserved, onUnsavedChange }) {
   const { user, currentUser, sessionVersion } = useAuth();
   const sessionIdentity = `${currentUser?.id ?? user?.id ?? user?.email ?? 'unknown-session'}:${sessionVersion}`;
-  const [state, setState] = useState({ key: '', status: 'loading', error: '', structure: null, configuration: null, materials: [], draft: null, savedNotice: '' });
+  const [state, setState] = useState({ key: '', status: 'loading', error: '', structure: null, configuration: null, materials: [], draft: null, resources: {}, resourceErrors: {}, savedNotice: '' });
   const [saving, setSaving] = useState(false);
   const [stale, setStale] = useState(false);
   const [reconciliationRequired, setReconciliationRequired] = useState(false);
@@ -123,22 +125,25 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
   productRef.current = backendProduct;
   provenanceCallbackRef.current = onPreviewProvenanceObserved;
   const key = `${sessionIdentity}:${productId}`;
-  const currentState = state.key === key ? state : { key, status: 'loading', error: '', structure: null, configuration: null, materials: [], draft: null, savedNotice: '' };
+  const currentState = state.key === key ? state : { key, status: 'loading', error: '', structure: null, configuration: null, materials: [], draft: null, resources: {}, resourceErrors: {}, savedNotice: '' };
   const selectedMaterial = currentState.materials.find(item => item.id === currentState.draft?.materialId);
   const materialAvailable = selectedMaterial?.isAvailable === 'AVAILABLE';
   const colors = selectedMaterial?.colors || [];
   const colorsById = useMemo(() => new Map(colors.map(color => [color.colorId, color])), [colors]);
   const isDirty = useMemo(() => Boolean(currentState.draft && currentState.configuration
     && JSON.stringify(currentState.draft) !== JSON.stringify(configurationToDraft(currentState.configuration, currentState.structure?.primitiveOccurrences || [], currentState.draft.materialId))), [currentState]);
-  const publishedPreviewSafe = publishedPreviewGltf?.productId === Number(productId)
-    && backendProduct?.status === 'ACTIVE' && Boolean(publishedPreviewGltf.gltf);
-  const activePreviewGltf = publishedPreviewSafe ? publishedPreviewGltf.gltf : canPreviewGltf?.gltf;
+  const savedPreviewSafe = publishedPreviewGltf?.productId === Number(productId)
+    && ['PENDING', 'ACTIVE'].includes(backendProduct?.status) && Boolean(publishedPreviewGltf.gltf);
+  const activePreviewGltf = savedPreviewSafe ? publishedPreviewGltf.gltf : canPreviewGltf?.gltf;
   const localCandidates = useMemo(() => localOccurrenceCandidates(activePreviewGltf), [activePreviewGltf]);
   const provenanceSafe = useMemo(() => isLocalPreviewProvenanceCurrent(canPreviewGltf, backendProduct, currentState.structure), [canPreviewGltf, backendProduct, currentState.structure]);
-  const mapping = useMemo(() => (publishedPreviewSafe || provenanceSafe)
+  const mapping = useMemo(() => (savedPreviewSafe || provenanceSafe)
     ? mapBackendOccurrencesToLocalMeshes(currentState.structure?.primitiveOccurrences || [], localCandidates)
-    : { mapped: false, byIdentity: new Map() }, [currentState.structure, localCandidates, provenanceSafe, publishedPreviewSafe]);
-  const mappedObjects = mapping.mapped ? new Map([...mapping.byIdentity].map(([identity, object]) => [identity, object])) : new Map();
+    : { mapped: false, byIdentity: new Map() }, [currentState.structure, localCandidates, provenanceSafe, savedPreviewSafe]);
+  const colorizedPreview = useMemo(() => createColorizedMeshPreview(activePreviewGltf,
+    mapping.mapped ? mapping.byIdentity : new Map(), currentState.draft, colors),
+  [activePreviewGltf, mapping, currentState.draft, colors]);
+  const mappedObjects = colorizedPreview.mappedObjects;
   const isConfigurationValid = useMemo(() => {
     if (!currentState.structure || !currentState.draft || !selectedMaterial || selectedMaterial.isAvailable !== 'AVAILABLE') return false;
     try { buildMeshConfigurationPayload(currentState.structure, currentState.configuration?.revision ?? 0, currentState.draft); return true; }
@@ -156,13 +161,24 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
 
   const reloadFromBackend = useCallback(async (signal, preserveDraft = false) => {
     const version = requestVersion.current;
-    setState(value => ({ ...value, key, status: 'loading', error: '' }));
-    const structure = await getAdminProductMeshStructure(productId, { signal });
-    const [configuration, materials] = await Promise.all([
-      getAdminProductMeshConfiguration(productId, structure, { signal }), listAdminMaterials({ signal }),
-    ]);
+    setState(value => ({ ...value, key, status: 'loading', error: '', resourceErrors: {} }));
+    const resources = await getAdminProductMeshResources(productId, { signal });
     if (signal.aborted || requestVersion.current !== version) return;
-    if (!meshConfigurationColorsExist(configuration, materials)) throw new Error('Cấu hình Backend tham chiếu màu không có trong danh sách màu của material. Dữ liệu bị giữ ở chế độ chỉ đọc cho đến khi được sửa.');
+    if (resources.structure.status === 'error') {
+      setState({ key, status: 'error', error: getAdminMeshLoadErrorMessage('structure', resources.structure.error), structure: null,
+        configuration: null, materials: [], draft: null, resources: { structure: 'error', configuration: 'blocked', materials: 'blocked' },
+        resourceErrors: { structure: getAdminMeshLoadErrorMessage('structure', resources.structure.error) }, savedNotice: '' });
+      throw new Error(getAdminMeshLoadErrorMessage('structure', resources.structure.error));
+    }
+    const structure = resources.structure.value;
+    const configuration = resources.configuration.status === 'ready' ? resources.configuration.value : null;
+    const materials = resources.materials.status === 'ready' ? resources.materials.value : [];
+    const resourceErrors = {};
+    if (resources.configuration.status === 'error') resourceErrors.configuration = getAdminMeshLoadErrorMessage('configuration', resources.configuration.error);
+    if (resources.materials.status === 'error') resourceErrors.materials = getAdminMeshLoadErrorMessage('materials', resources.materials.error);
+    if (configuration && resources.materials.status === 'ready' && !meshConfigurationColorsExist(configuration, materials)) {
+      resourceErrors.configuration = 'Cấu hình mesh đã lưu tham chiếu màu không có trong danh mục vật liệu hiện tại. Dữ liệu được giữ ở chế độ chỉ đọc.';
+    }
     const localPreview = previewRef.current;
     const loadedProduct = productRef.current;
     if (localPreview?.uploadConfirmed === true && localPreview.sourceFile
@@ -175,11 +191,13 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
     }
     setSelectedIdentity(structure.primitiveOccurrences[0] ? identityKey(structure.primitiveOccurrences[0]) : '');
     const available = materials.filter(material => material.isAvailable === 'AVAILABLE');
-    const initialMaterial = configuration.configured ? configuration.materialId : available[0]?.id || null;
+    const initialMaterial = configuration?.configured ? configuration.materialId : available[0]?.id || null;
     setState(value => {
       const draft = preserveDraft && value.key === key ? value.draft
-        : configurationToDraft(configuration, structure.primitiveOccurrences, initialMaterial);
-      return { key, status: 'ready', error: '', structure, configuration, materials, draft, savedNotice: value.key === key ? value.savedNotice : '' };
+        : configuration ? configurationToDraft(configuration, structure.primitiveOccurrences, initialMaterial) : null;
+      return { key, status: 'ready', error: '', structure, configuration, materials, draft,
+        resources: { structure: 'ready', configuration: resources.configuration.status, materials: resources.materials.status },
+        resourceErrors, savedNotice: value.key === key ? value.savedNotice : '' };
     });
     setStale(false);
     setUnknownOutcome(false);
@@ -192,7 +210,7 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
     setState({ key, status: 'loading', error: '', structure: null, configuration: null, materials: [], draft: null, savedNotice: '' });
     setStale(false); setUnknownOutcome(false); setReconciliationRequired(false); setSaving(false); setSelectedIdentity('');
     reloadFromBackend(controller.signal).catch(error => {
-      if (!controller.signal.aborted && requestVersion.current === version) setState({ key, status: 'error', error: errorMessage(error), structure: null, configuration: null, materials: [], draft: null, savedNotice: '' });
+      if (!controller.signal.aborted && requestVersion.current === version) setState({ key, status: 'error', error: getAdminMeshLoadErrorMessage('structure', error), structure: null, configuration: null, materials: [], draft: null, resourceErrors: {}, savedNotice: '' });
     });
     return () => { controller.abort(); requestVersion.current += 1; };
   }, [key, reloadFromBackend]);
@@ -222,6 +240,26 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
     } catch (error) { if (!controller.signal.aborted) setState(value => ({ ...value, status: 'error', error: errorMessage(error) })); }
   };
 
+  const retryResource = async resource => {
+    const controller = new AbortController();
+    if (resource === 'materials' && currentState.structure) {
+      try {
+        const materials = await listAdminMaterials({ signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const resourceErrors = { ...currentState.resourceErrors };
+        delete resourceErrors.materials;
+        if (currentState.configuration && !meshConfigurationColorsExist(currentState.configuration, materials)) {
+          resourceErrors.configuration = 'Cấu hình mesh đã lưu tham chiếu màu không có trong danh mục vật liệu hiện tại. Dữ liệu được giữ ở chế độ chỉ đọc.';
+        } else if (resourceErrors.configuration?.startsWith('Cấu hình mesh đã lưu tham chiếu')) delete resourceErrors.configuration;
+        setState(value => value.key !== key ? value : ({ ...value, materials, resources: { ...value.resources, materials: 'ready' }, resourceErrors }));
+      } catch (error) {
+        if (!controller.signal.aborted) setState(value => value.key !== key ? value : ({ ...value, resourceErrors: { ...value.resourceErrors, materials: getAdminMeshLoadErrorMessage('materials', error) } }));
+      }
+      return;
+    }
+    await refreshConfiguration();
+  };
+
   const reconcileUnknown = async () => {
     const version = requestVersion.current;
     setSaving(true);
@@ -229,16 +267,21 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
       const configuration = await getAdminProductMeshConfiguration(productId, currentState.structure);
       if (version !== requestVersion.current) return;
       if (configurationMatchesDraft(configuration, currentState.draft)) {
-        setState(value => ({ ...value, configuration, draft: configurationToDraft(configuration, currentState.structure.primitiveOccurrences, configuration.materialId), savedNotice: `Đã xác minh revision ${configuration.revision} từ Backend.` }));
+        setState(value => { const resourceErrors = { ...value.resourceErrors }; delete resourceErrors.configuration; return { ...value, configuration,
+          draft: configurationToDraft(configuration, currentState.structure.primitiveOccurrences, configuration.materialId),
+          resourceErrors, error: '', savedNotice: `Đã xác minh revision ${configuration.revision} từ Backend.` }; });
         setUnknownOutcome(false); setReconciliationRequired(false);
       } else if (configuration.revision === currentState.configuration.revision) {
-        setState(value => ({ ...value, configuration, savedNotice: 'Backend xác nhận revision chưa đổi. Có thể thử lưu lại thủ công.' }));
+        setState(value => { const resourceErrors = { ...value.resourceErrors }; delete resourceErrors.configuration; return { ...value, configuration,
+          resourceErrors, error: '', savedNotice: 'Backend xác nhận revision chưa đổi. Có thể thử lưu lại thủ công.' }; });
         setUnknownOutcome(false); setReconciliationRequired(false);
       } else {
         setState(value => ({ ...value, configuration, error: 'Revision đã thay đổi và không khớp bản nháp. Hãy tải lại sau khi xử lý thay đổi hiện có.' }));
         setStale(true); setUnknownOutcome(false); setReconciliationRequired(true);
       }
-    } catch (error) { if (version === requestVersion.current) setState(value => ({ ...value, error: `Chưa đọc được trạng thái mới nhất: ${errorMessage(error)}` })); }
+    } catch (error) { if (version === requestVersion.current) setState(value => ({ ...value,
+      resourceErrors: { ...value.resourceErrors, configuration: getAdminMeshLoadErrorMessage('configuration', error) },
+      error: 'Chưa đọc được trạng thái mới nhất. Không lưu lại cho đến khi revision đã được đối chiếu.' })); }
     finally { setSaving(false); }
   };
 
@@ -251,9 +294,22 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
     try { payload = buildMeshConfigurationPayload(currentState.structure, currentState.configuration.revision, currentState.draft); }
     catch (error) { setState(value => ({ ...value, error: error.message })); setSaving(false); return; }
     try {
-      await putAdminProductMeshConfiguration(productId, payload, currentState.structure);
+      const saved = await putAdminProductMeshConfiguration(productId, payload, currentState.structure);
       if (version !== requestVersion.current) return;
-      const latest = await getAdminProductMeshConfiguration(productId, currentState.structure);
+      if (!configurationMatchesDraft(saved, currentState.draft)) throw new Error('Backend xác nhận PUT nhưng response cấu hình không khớp dữ liệu vừa gửi.');
+      setState(value => ({ ...value, configuration: saved,
+        draft: configurationToDraft(saved, currentState.structure.primitiveOccurrences, saved.materialId),
+        savedNotice: `Backend đã lưu revision ${saved.revision}; đang xác minh lại dữ liệu mới nhất.` }));
+      let latest;
+      try {
+        latest = await getAdminProductMeshConfiguration(productId, currentState.structure);
+      } catch (error) {
+        if (version !== requestVersion.current) return;
+        setUnknownOutcome(true); setReconciliationRequired(true);
+        setState(value => ({ ...value, resourceErrors: { ...value.resourceErrors, configuration: getAdminMeshLoadErrorMessage('configuration', error) },
+          error: 'Backend đã xác nhận lưu cấu hình, nhưng chưa đọc được revision hiện tại. Hãy đọc lại trạng thái trước khi lưu tiếp.' }));
+        return;
+      }
       if (version !== requestVersion.current) return;
       if (!configurationMatchesDraft(latest, currentState.draft)) throw new Error('Backend đã phản hồi PUT nhưng bản tải lại chưa khớp với dữ liệu vừa gửi.');
       setState(value => ({ ...value, configuration: latest, draft: configurationToDraft(latest, currentState.structure.primitiveOccurrences, latest.materialId), savedNotice: `Đã lưu và xác minh revision ${latest.revision} từ Backend.` }));
@@ -280,23 +336,27 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
     <div className="admin-product-section-heading"><div><p className="admin-products-kicker">CẤU HÌNH SẢN XUẤT</p><h4 id="admin-mesh-config-title">Cấu hình bộ phận &amp; màu</h4></div>
       <button type="button" className="admin-mesh-config__reload" onClick={() => refreshConfiguration({ confirmDiscard: true })} disabled={currentState.status === 'loading' || saving}>Tải lại từ Backend</button>
     </div>
-    {currentState.status === 'loading' && <p role="status">Đang tải cấu trúc, revision và màu từ Backend…</p>}
-    {currentState.status === 'error' && <div role="alert" className="admin-product-error">{currentState.error}<button type="button" onClick={() => refreshConfiguration()}>Thử tải lại</button></div>}
+    {currentState.status === 'loading' && <p role="status">Đang tải cấu trúc mesh, cấu hình đã lưu và danh mục màu…</p>}
+    {currentState.status === 'error' && <div role="alert" className="admin-product-error">{currentState.error}<button type="button" onClick={() => refreshConfiguration()}>Thử tải lại cấu trúc mesh</button></div>}
     {currentState.status === 'ready' && <>
-      <dl className="admin-mesh-config__meta"><div><dt>Revision</dt><dd>{currentState.configuration.revision}</dd></div><div><dt>Snapshot</dt><dd>{structure.structureSnapshotId}</dd></div><div><dt>Occurrences</dt><dd>{structure.primitiveOccurrences.length}</dd></div></dl>
-      {!currentState.configuration.configured && <p className="admin-product-note">Chưa có cấu hình được lưu. Chọn material và xác định màu mặc định cho từng primitive.</p>}
-      <label className="admin-product-field admin-mesh-config__material"><span>Material áp dụng cho revision này</span><select value={currentState.draft?.materialId ?? ''} onChange={event => chooseMaterial(event.target.value)} disabled={saving || stale || reconciliationRequired}>
+      <dl className="admin-mesh-config__meta"><div><dt>Revision</dt><dd>{currentState.configuration?.revision ?? 'Chưa tải được'}</dd></div><div><dt>Snapshot</dt><dd>{structure.structureSnapshotId}</dd></div><div><dt>Occurrences</dt><dd>{structure.primitiveOccurrences.length}</dd></div></dl>
+      {Object.entries(currentState.resourceErrors || {}).map(([resource, message]) => <div role="alert" className="admin-product-error" key={resource}>{message}<button type="button" onClick={() => retryResource(resource)} disabled={saving}>Thử tải lại {resource === 'configuration' ? 'cấu hình mesh' : resource === 'materials' ? 'danh mục màu' : 'cấu trúc mesh'}</button></div>)}
+      {currentState.configuration && !currentState.configuration.configured && <p className="admin-product-note">Chưa có cấu hình được lưu. Chọn material và xác định màu mặc định cho từng primitive.</p>}
+      {!currentState.configuration && !currentState.resourceErrors.configuration && <p className="admin-product-note">Chưa có dữ liệu cấu hình để chỉnh sửa; danh sách mesh bên dưới chỉ đọc.</p>}
+      <label className="admin-product-field admin-mesh-config__material"><span>Material áp dụng cho revision này</span><select value={currentState.draft?.materialId ?? ''} onChange={event => chooseMaterial(event.target.value)} disabled={!currentState.configuration || Boolean(currentState.resourceErrors.configuration || currentState.resourceErrors.materials) || saving || stale || reconciliationRequired}>
         <option value="">Chọn material đang khả dụng</option>{currentState.materials.map(material => <option key={material.id} value={material.id} disabled={material.isAvailable !== 'AVAILABLE'}>{material.name}{material.isAvailable !== 'AVAILABLE' ? ' (không khả dụng)' : ''}</option>)}
       </select><small>Chỉ các màu do Backend trả về cho material đã chọn được dùng trong cấu hình.</small></label>
-      {currentState.configuration.configured && selectedMaterial?.isAvailable !== 'AVAILABLE' && <p className="admin-product-error" role="alert">Material đã lưu hiện không khả dụng. Có thể đọc revision, nhưng không thể tạo revision mới bằng material này.</p>}
-      {activePreviewGltf && <div className="admin-mesh-config__preview"><MeshPreview gltf={activePreviewGltf} mappedObjects={mappedObjects} selectedIdentity={selectedIdentity} onSelect={setSelectedIdentity} /></div>}
-      {!mapping.mapped && <p className="admin-product-note">{publishedPreviewSafe
+      {currentState.resources?.materials === 'ready' && currentState.materials.filter(material => material.isAvailable === 'AVAILABLE').length === 0 && <p className="admin-product-note" role="status">Kho hiện không có material khả dụng. Không thể tạo hoặc thay đổi cấu hình màu.</p>}
+      {selectedMaterial?.isAvailable === 'AVAILABLE' && colors.length === 0 && currentState.resources?.materials === 'ready' && <p className="admin-product-note" role="status">Material này chưa có màu trong kho. Không thể tạo hoặc thay đổi cấu hình màu.</p>}
+      {currentState.configuration?.configured && selectedMaterial?.isAvailable !== 'AVAILABLE' && <p className="admin-product-error" role="alert">Material đã lưu hiện không khả dụng. Có thể đọc revision, nhưng không thể tạo revision mới bằng material này.</p>}
+      {activePreviewGltf && <div className="admin-mesh-config__preview"><MeshPreview gltf={colorizedPreview.gltf} mappedObjects={mappedObjects} selectedIdentity={selectedIdentity} onSelect={setSelectedIdentity} /></div>}
+      {!mapping.mapped && <p className="admin-product-note">{savedPreviewSafe
         ? 'GLB đã xuất bản không ánh xạ duy nhất với occurrence Backend; chọn bộ phận từ danh sách bên dưới.'
         : canPreviewGltf?.gltf
         ? provenanceSafe
           ? 'Preview GLB cục bộ không ánh xạ duy nhất với occurrence Backend; chọn bộ phận từ danh sách bên dưới.'
           : 'Preview cục bộ chưa được liên kết đủ với media asset và structure snapshot Backend hiện tại; highlight đã tắt.'
-        : 'GLB lưu trữ chưa khả dụng. Sau khi tải lại trang, cấu hình vẫn đọc được nhưng 3D preview bị giới hạn.'}</p>}
+        : 'Không có đường tải riêng tư cho GLB nháp hiện tại. Danh sách mesh vẫn lấy từ snapshot Backend; preview chỉ khả dụng cho GLB cục bộ trong phiên vừa tạo.'}</p>}
       {mapping.mapped && selectedIdentity && <p className="admin-product-note" role="status">Primitive {selectedIdentity} đang được highlight trong preview.</p>}
       <div className="admin-mesh-config__rows">{rows.map(row => <article className={`admin-mesh-config__row${selectedIdentity === row.identity ? ' is-selected' : ''}`} key={row.identity}>
         <button type="button" className="admin-mesh-config__select" onClick={() => setSelectedIdentity(row.identity)} aria-pressed={selectedIdentity === row.identity}>{mapping.mapped ? 'Chọn trong preview' : 'Chọn occurrence Backend'}</button>

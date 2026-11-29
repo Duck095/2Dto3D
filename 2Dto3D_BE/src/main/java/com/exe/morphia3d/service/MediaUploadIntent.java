@@ -44,6 +44,6 @@ public record MediaUploadIntent(long mediaAssetId, UUID operationId, UUID leaseT
     }
 
     public static String deliveryType(MediaKind mediaKind) {
-        return mediaKind == MediaKind.PRINT_3MF ? "authenticated" : "upload";
+        return mediaKind == MediaKind.IMAGE ? "upload" : "authenticated";
     }
 }

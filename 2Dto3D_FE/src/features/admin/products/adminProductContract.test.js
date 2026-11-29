@@ -142,14 +142,31 @@ test('GLB file validation accepts both Backend MIME types and checks extension, 
   const makeFile = (name, type, size) => ({ name, type, size });
   assert.equal(validateGlbFile(makeFile('model.glb', 'model/gltf-binary', 4)), null);
   assert.equal(validateGlbFile(makeFile('model.glb', 'application/octet-stream', 4)), null);
-  assert.match(validateGlbFile(makeFile('model.glb', '', 4)), /trình duyệt chưa xác định/i);
+  assert.equal(validateGlbFile(makeFile('model.glb', '', 4)), null);
   for (const mime of ['text/plain', 'application/json', 'image/png']) {
     assert.match(validateGlbFile(makeFile('model.glb', mime, 4)), /MIME/i);
   }
   assert.match(validateGlbFile(makeFile('model.txt', 'model/gltf-binary', 4)), /\.glb/i);
   assert.match(validateGlbFile(makeFile('model.glb', 'model/gltf-binary', 0)), /rỗng/i);
   assert.match(validateGlbFile(makeFile('model.glb', 'model/gltf-binary', 50 * 1024 * 1024 + 1)), /50 MiB/i);
+  assert.match(validateGlbFile(makeFile('oversized.glb', '', 50 * 1024 * 1024 + 1)), /50 MiB/i);
   assert.equal(validateGlbFile(makeFile('MODEL.GLB', 'application/octet-stream', 4)), null);
+});
+
+test('GLB with empty browser MIME reaches structural validation, while fake GLB bytes are rejected', async () => {
+  const validBuffer = createInstancedMultiPrimitiveGlb();
+  const validFile = { name: 'sp1.glb', type: '', size: validBuffer.byteLength };
+  assert.equal(validateGlbFile(validFile), null);
+  assert.equal(validateOfflineGlb(validBuffer), null);
+  const parsed = await new Promise((resolve, reject) => new GLTFLoader().parse(validBuffer, '', resolve, reject));
+  assert.ok(parsed.scene);
+
+  const fakeFile = { name: 'fake.glb', type: '', size: 8 };
+  assert.equal(validateGlbFile(fakeFile), null);
+  assert.match(validateOfflineGlb(new ArrayBuffer(8)), /GLB không đúng định dạng/i);
+
+  const malformedStructure = createGlbBuffer({ asset: { version: '2.0' }, buffers: [{ uri: '../external.bin' }] });
+  assert.match(validateOfflineGlb(malformedStructure), /tài nguyên bên ngoài/i);
 });
 
 test('unknown create and edit outcomes use action-specific copy without implying reconciliation', () => {
@@ -310,13 +327,15 @@ test('admin product adapter uses the shared client and metadata-only PATCH', asy
   assert.match(source, /headers:\s*\{\s*'Content-Type': undefined\s*\}/);
 });
 
-test('Admin materials screen uses the catalog service while product API stays scoped to product operations', async () => {
+test('Admin materials reuses catalog endpoints while product API stays scoped to product operations', async () => {
   const source = await readFile(new URL('../materials/adminMaterialApi.js', import.meta.url), 'utf8');
   const page = await readFile(new URL('../../../pages/admin/AdminMaterialsPage.jsx', import.meta.url), 'utf8');
   assert.match(source, /client\.get\(ENDPOINTS\.ADMIN_MATERIALS\.COLORS/);
   assert.match(source, /client\.post\(ENDPOINTS\.ADMIN_MATERIALS\.CREATE_COLOR/);
   assert.match(source, /client\.post\(ENDPOINTS\.ADMIN_MATERIALS\.CREATE/);
   assert.match(source, /client\.put\(ENDPOINTS\.ADMIN_MATERIALS\.UPDATE/);
+  assert.match(page, /listAdminCatalog/);
+  assert.doesNotMatch(page, /quick-color|tự chọn/i);
   assert.match(page, /Quản lý danh mục màu và vật liệu/);
 });
 
@@ -401,12 +420,13 @@ test('local GLB highlight requires matching create response, current product pat
   assert.equal(isLocalPreviewProvenanceCurrent({ ...preview, sourceFile: null }, product, currentStructure), false);
 });
 
-test('Admin product page retries published GLB after a fresh login and never falls back to persisted path or object URL', async () => {
+test('Admin product page requests private GLB preview for drafts and active products with an authenticated loader', async () => {
   const source = await readFile(new URL('../../../pages/admin/AdminProductsPage.jsx', import.meta.url), 'utf8');
-  assert.match(source, /getPublishedAdminProductMedia/);
+  assert.match(source, /getAdminProductPreviewMedia/);
+  assert.match(source, /setRequestHeader/);
   assert.match(source, /loadAsync/);
   assert.match(source, /retryPublishedMedia|RetryPublishedMedia/i);
-  assert.match(source, /status\s*===\s*'ACTIVE'/);
+  assert.doesNotMatch(source, /status\s*!==\s*'ACTIVE'/);
   assert.doesNotMatch(source, /createObjectURL\(detail\.product\.filePath3d/);
   assert.doesNotMatch(source, /loadAsync\(detail\.product\.filePath3d/);
 });

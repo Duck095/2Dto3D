@@ -244,12 +244,12 @@ public class ProductServiceImpl implements ProductService {
     private String resolveModelUrl(Model3d model) {
         MediaAsset asset = model.getMediaAsset();
         if (asset != null) {
-            return mediaUrlResolver.resolve(asset, MediaKind.MODEL_3D);
+            return mediaUrlResolver.isValidModelAsset(asset)
+                    ? "/api/products/" + model.getId() + "/model3d"
+                    : null;
         }
-        String path = model.getFilePath3d();
-        if (path == null || path.isBlank()) return null;
-        String resolved = modelUrlResolver.resolve(path);
-        return resolved == null || resolved.isBlank() ? null : resolved;
+        // Legacy file paths do not carry enough trusted provider metadata for server-side delivery.
+        return null;
     }
 
     private void validatePageAndSize(int page, int size) {

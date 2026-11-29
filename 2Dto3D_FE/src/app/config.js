@@ -16,6 +16,7 @@ export const config = Object.freeze({
   /** Customer-facing capabilities stay hidden until explicitly released. */
   features: Object.freeze({
     aiStudio: env.VITE_FEATURE_AI_STUDIO === 'true',
+    aiStudioAdvancedOperations: env.VITE_FEATURE_AI_STUDIO_ADVANCED_OPERATIONS === 'true',
     cart: env.VITE_FEATURE_CART === 'true',
     checkout: env.VITE_FEATURE_CHECKOUT === 'true',
     printQuote: env.VITE_FEATURE_PRINT_QUOTE === 'true',

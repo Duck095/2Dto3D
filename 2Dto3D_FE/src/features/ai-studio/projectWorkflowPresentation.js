@@ -85,6 +85,14 @@ export function hasCompleteReferenceViewSlots(slots) {
         && DESIGN_REFERENCE_VIEW_SLOTS.every((slot) => slots.includes(slot));
 }
 
+const REVIEWABLE_REFERENCE_STATUSES = new Set(['READY_FOR_REVIEW', 'APPROVED', 'CHANGES_REQUESTED']);
+
+export function getReferenceViewSetIssue(version) {
+    if (!version || !REVIEWABLE_REFERENCE_STATUSES.has(version.status)) return null;
+    if (hasCompleteReferenceViewSlots(version.availableViews)) return null;
+    return 'Phiên bản ảnh tham chiếu thiếu góc hoặc có góc bị trùng; không thể duyệt.';
+}
+
 export function getDesignReferenceViewMetadata(timeline, referenceVersionId) {
     if (!timeline || !Array.isArray(timeline.events) || typeof referenceVersionId !== 'string') {
         return { available: false, valid: false, bySlot: new Map() };

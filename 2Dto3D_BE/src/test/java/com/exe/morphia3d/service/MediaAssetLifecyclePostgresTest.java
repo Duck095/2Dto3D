@@ -147,8 +147,8 @@ class MediaAssetLifecyclePostgresTest {
 
     private MediaUploadResult uploadResult(MediaUploadIntent intent) {
         return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud", "provider-asset-" + intent.mediaAssetId(),
-                intent.publicId(), MediaKind.MODEL_3D, "raw", "upload", "glb", 12L, 1L,
-                "https://res.cloudinary.com/test-cloud/raw/upload/v1/" + intent.publicId());
+                intent.publicId(), MediaKind.MODEL_3D, "raw", intent.deliveryType(), "glb", 12L, 1L,
+                "https://res.cloudinary.com/test-cloud/raw/authenticated/s--provider-signature--/v1/" + intent.publicId());
     }
 
     private static JsonNode structureJson() {

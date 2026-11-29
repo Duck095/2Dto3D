@@ -1,3 +1,5 @@
+import { normalizeDesignInputMode } from './inputMode.js';
+
 export const PROJECT_HISTORY_PAGE_SIZE = 20;
 
 function isIdentifier(value) {
@@ -5,7 +7,7 @@ function isIdentifier(value) {
 }
 
 function isNullableIdentifier(value) {
-    return value === null || isIdentifier(value);
+    return value == null || isIdentifier(value);
 }
 
 function normalizeOptionalTimestamp(value) {
@@ -18,29 +20,36 @@ function normalizeOptionalTimestamp(value) {
 }
 
 export function normalizeDesignProjectSummary(summary) {
+    const inputMode = normalizeDesignInputMode(summary?.inputMode);
     if (!summary || typeof summary !== 'object' || Array.isArray(summary)
         || !isIdentifier(summary.projectId)
         || !isIdentifier(summary.productType)
         || !isNullableIdentifier(summary.keychainVariant)
         || !isIdentifier(summary.styleId)
-        || !['text', 'image', 'multi'].includes(summary.inputMode)
+        || !inputMode
         || (summary.originalIdea != null && typeof summary.originalIdea !== 'string')
         || !isIdentifier(summary.status)
         || !isNullableIdentifier(summary.latestReferenceVersionId)
-        || !isNullableIdentifier(summary.latestModelVersionId)) return null;
+        || !isNullableIdentifier(summary.latestModelVersionId)
+        || (summary.workingRevision != null && (!Number.isSafeInteger(summary.workingRevision) || summary.workingRevision < 1))
+        || (summary.savedRevision != null && (!Number.isSafeInteger(summary.savedRevision) || summary.savedRevision < 1))
+        || (summary.activeWork !== undefined && typeof summary.activeWork !== 'boolean')) return null;
 
     return {
         projectId: summary.projectId,
         productType: summary.productType,
-        keychainVariant: summary.keychainVariant,
+        keychainVariant: summary.keychainVariant ?? null,
         styleId: summary.styleId,
-        inputMode: summary.inputMode,
+        inputMode,
         originalIdea: summary.originalIdea ?? null,
         status: summary.status,
         createdAt: normalizeOptionalTimestamp(summary.createdAt),
         updatedAt: normalizeOptionalTimestamp(summary.updatedAt),
-        latestReferenceVersionId: summary.latestReferenceVersionId,
-        latestModelVersionId: summary.latestModelVersionId,
+        latestReferenceVersionId: summary.latestReferenceVersionId ?? null,
+        latestModelVersionId: summary.latestModelVersionId ?? null,
+        ...(summary.workingRevision !== undefined ? { workingRevision: summary.workingRevision ?? null } : {}),
+        ...(summary.savedRevision !== undefined ? { savedRevision: summary.savedRevision ?? null } : {}),
+        ...(summary.activeWork !== undefined ? { activeWork: summary.activeWork } : {}),
     };
 }
 

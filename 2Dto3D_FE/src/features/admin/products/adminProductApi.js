@@ -1,6 +1,34 @@
 import apiClient from '../../../services/api/apiClient.js';
 import { ENDPOINTS } from '../../../services/api/endpoints.js';
-import { buildMetadataPayload, isAdminProduct, isAdminProductPage, isMaterialList, isMeshStructureResponse, isMeshConfigurationResponse, isPublishedAdminProductMedia, isAdminProductPrintAssetList, validateThreeMfFile } from './adminProductContract.js';
+import { config } from '../../../app/config.js';
+import { buildMetadataPayload, isAdminProduct, isAdminProductPage, isMaterialList, isMeshStructureResponse, isMeshConfigurationResponse, isAdminProductPrintAssetList, validateThreeMfFile } from './adminProductContract.js';
+
+const meshResourceLabels = {
+  structure: 'cấu trúc mesh',
+  configuration: 'cấu hình mesh đã lưu',
+  materials: 'danh mục vật liệu và màu',
+  preview: 'GLB riêng tư',
+};
+
+export function getAdminMeshLoadErrorMessage(resource, error) {
+  const label = meshResourceLabels[resource] || 'dữ liệu chỉnh sửa sản phẩm';
+  const status = error?.response?.status;
+  if (status === 401) return `Phiên đăng nhập không còn quyền tải ${label}. Hãy đăng nhập lại.`;
+  if (status === 403) return `Tài khoản hiện tại không có quyền tải ${label}.`;
+  if (status === 404) return `Không tìm thấy ${label} cho sản phẩm này.`;
+  if (status === 409) return resource === 'configuration'
+    ? 'Cấu hình mesh đã thay đổi trên Backend (409). Tải lại revision trước khi chỉnh sửa hoặc lưu.'
+    : `Dữ liệu ${label} đã thay đổi trên Backend (409). Tải lại trước khi tiếp tục.`;
+  if (['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET'].includes(error?.code)) {
+    return `Lỗi mạng khi tải ${label}. Kiểm tra kết nối rồi thử tải lại.`;
+  }
+  if (!error?.response && /không đúng hợp đồng/i.test(error?.message || '')) {
+    return `Backend trả về dữ liệu ${label} không đúng hợp đồng. Hãy tải lại; nếu lỗi còn, cần kiểm tra phiên bản API.`;
+  }
+  if (!error?.response && error?.message) return `Lỗi khi tải ${label}: ${error.message}`;
+  if (error?.response) return `Backend không thể tải ${label} (HTTP ${status || 'không xác định'}). Hãy thử lại.`;
+  return `Không tải được ${label}. Hãy thử tải lại.`;
+}
 
 function requireProduct(value) {
   if (!isAdminProduct(value)) throw new Error('Backend trả về dữ liệu sản phẩm không đúng hợp đồng.');
@@ -21,18 +49,17 @@ export async function getAdminProduct(id, { signal } = {}) {
 
 export function createAdminProductMediaApi(client = apiClient) {
   return {
-    async getPublishedAdminProductMedia(id, { signal } = {}) {
-      const product = await client.get(ENDPOINTS.PRODUCTS.DETAIL(id), { signal });
-      if (!isPublishedAdminProductMedia(product, id)) {
-        throw new Error('Backend chưa cung cấp GLB công khai hợp lệ cho sản phẩm đã xuất bản.');
-      }
-      return { productId: Number(id), model3dUrl: product.model3dUrl };
+    async getAdminProductPreviewMedia(id) {
+      const productId = Number(id);
+      if (!Number.isSafeInteger(productId) || productId < 1) throw new Error('Backend yêu cầu product id hợp lệ.');
+      const apiBase = config.apiBaseUrl.replace(/\/+$/, '');
+      return { productId, model3dUrl: `${apiBase}${ENDPOINTS.ADMIN_PRODUCTS.MODEL_PREVIEW(productId)}` };
     },
   };
 }
 
 const productMediaApi = createAdminProductMediaApi();
-export const getPublishedAdminProductMedia = (...args) => productMediaApi.getPublishedAdminProductMedia(...args);
+export const getAdminProductPreviewMedia = (...args) => productMediaApi.getAdminProductPreviewMedia(...args);
 
 export async function createAdminProductDraft(values, images, model) {
   const body = new FormData();
@@ -52,8 +79,8 @@ export async function updateAdminProduct(id, values) {
 export const publishAdminProduct = id => apiClient.post(ENDPOINTS.ADMIN_PRODUCTS.PUBLISH(id));
 export const archiveAdminProduct = id => apiClient.post(ENDPOINTS.ADMIN_PRODUCTS.ARCHIVE(id));
 
-export async function listAdminMaterials({ signal } = {}) {
-  const result = await apiClient.get(ENDPOINTS.ADMIN_MATERIALS.LIST, { signal });
+export async function listAdminMaterials({ signal, client = apiClient } = {}) {
+  const result = await client.get(ENDPOINTS.ADMIN_MATERIALS.LIST, { signal });
   if (!isMaterialList(result)) throw new Error('Backend trả về danh sách vật liệu không đúng hợp đồng.');
   return result;
 }
@@ -70,6 +97,31 @@ export function createAdminProductMeshApi(client = apiClient) {
       if (!isMeshConfigurationResponse(result, structure)) throw new Error('Backend trả về cấu hình mesh không đúng hợp đồng.');
       return result;
     },
+    async loadEditorResources(productId, { signal } = {}) {
+      let structure;
+      try {
+        structure = await this.getStructure(productId, { signal });
+      } catch (error) {
+        return {
+          structure: { status: 'error', error },
+          configuration: { status: 'blocked' },
+          materials: { status: 'blocked' },
+        };
+      }
+      const [configuration, materials] = await Promise.allSettled([
+        this.getConfiguration(productId, structure, { signal }),
+        listAdminMaterials({ signal, client }),
+      ]);
+      return {
+        structure: { status: 'ready', value: structure },
+        configuration: configuration.status === 'fulfilled'
+          ? { status: 'ready', value: configuration.value }
+          : { status: 'error', error: configuration.reason },
+        materials: materials.status === 'fulfilled'
+          ? { status: 'ready', value: materials.value }
+          : { status: 'error', error: materials.reason },
+      };
+    },
     async putConfiguration(productId, payload, structure, { signal } = {}) {
       const result = await client.put(ENDPOINTS.ADMIN_PRODUCTS.MESH_CONFIGURATIONS(productId), payload, { signal });
       if (!isMeshConfigurationResponse(result, structure)) throw new Error('Backend trả về kết quả lưu cấu hình mesh không đúng hợp đồng.');
@@ -81,6 +133,7 @@ export function createAdminProductMeshApi(client = apiClient) {
 const meshApi = createAdminProductMeshApi();
 export const getAdminProductMeshStructure = (...args) => meshApi.getStructure(...args);
 export const getAdminProductMeshConfiguration = (...args) => meshApi.getConfiguration(...args);
+export const getAdminProductMeshResources = (...args) => meshApi.loadEditorResources(...args);
 export const putAdminProductMeshConfiguration = (...args) => meshApi.putConfiguration(...args);
 
 export function createAdminProductPrintAssetApi(client = apiClient) {

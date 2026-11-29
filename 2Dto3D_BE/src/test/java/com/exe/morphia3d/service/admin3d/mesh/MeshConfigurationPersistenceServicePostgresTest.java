@@ -139,6 +139,10 @@ class MeshConfigurationPersistenceServicePostgresTest {
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
         bootstrap = new JdbcTemplate(bootstrapDataSource);
         provisionRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
+        // Remove the bootstrap grant so V16's role-owned grant/revoke is exercised as it is in production.
+        bootstrap.execute("REVOKE CREATE ON SCHEMA public FROM admin3d_lock_owner");
         migrateThroughV14();
         bootstrap.execute("GRANT REFERENCES ON TABLE public.model_3d, public.media_asset, public.materials, public.users TO admin3d_owner");
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), "admin3d_migrator", MIGRATOR_PASSWORD)
@@ -1420,11 +1424,13 @@ class MeshConfigurationPersistenceServicePostgresTest {
                 operationId, List.of(new MediaAssetIntentSpec(MediaKind.MODEL_3D, "glb", 64L))));
         long mediaAssetId = operation.mediaAssetIds().get(0);
         MediaUploadIntent upload = bootstrapTransaction(() -> cleanupLifecycle.claimUpload(operation, mediaAssetId));
+        MediaAsset asset = cleanupMediaAssets.findById(mediaAssetId).orElseThrow();
         bootstrapTransaction(() -> {
-            cleanupLifecycle.recordUpload(upload, new MediaUploadResult(MediaProvider.CLOUDINARY, "local",
+            cleanupLifecycle.recordUpload(upload, new MediaUploadResult(MediaProvider.CLOUDINARY, asset.getCloudName(),
                     "provider-" + label + "-" + UUID.randomUUID(), upload.publicId(), MediaKind.MODEL_3D,
-                    "raw", "upload", "glb", 64L, 1L,
-                    "https://res.cloudinary.com/local/raw/upload/v1/" + upload.publicId()));
+                    "raw", "authenticated", "glb", 64L, 1L,
+                    "https://res.cloudinary.com/" + asset.getCloudName()
+                    + "/raw/authenticated/s--testSignature--/v1/" + upload.publicId()));
             return null;
         });
         return new ReadyOperation(operation, upload, mediaAssetId);
@@ -1440,7 +1446,8 @@ class MeshConfigurationPersistenceServicePostgresTest {
             MediaAsset asset = cleanupMediaAssets.findById(mediaAssetId).orElseThrow();
             String suffix = asset.getMediaKind() == MediaKind.IMAGE ? "." + asset.getFormat() : "";
             String secureUrl = "https://res.cloudinary.com/" + asset.getCloudName() + "/"
-                    + asset.getResourceType() + "/" + asset.getDeliveryType() + "/v1/"
+                    + asset.getResourceType() + ("authenticated".equals(asset.getDeliveryType())
+                    ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/")
                     + intent.publicId() + suffix;
             MediaUploadResult uploaded = new MediaUploadResult(MediaProvider.CLOUDINARY, asset.getCloudName(),
                     "provider-" + label + "-" + mediaAssetId, intent.publicId(), asset.getMediaKind(),

@@ -30,6 +30,7 @@ test('implemented admin destinations are enabled', () => {
     ['Nhân sự', '/admin/staff'],
     ['Công việc', '/admin/tasks'],
     ['Nghiệm thu', '/admin/acceptance'],
+    ['AI Management', '/admin/ai'],
     ['Sản phẩm', '/admin/products'],
     ['Vật liệu & Kho', '/admin/materials'],
   ]);

@@ -41,10 +41,23 @@ test('Project History page normalization preserves exact Backend states and vali
     assert.equal(normalizeDesignProjectHistoryPage(page([project('project-b', { updatedAt: 'invalid-date' })]), 0).content[0].updatedAt, null);
 });
 
+test('Project History accepts legacy uppercase input modes and nullable conversation pointers', () => {
+    const response = page([project('legacy-text', {
+        inputMode: 'TEXT', workingRevision: null, savedRevision: null, activeWork: false,
+    })]);
+    const normalized = normalizeDesignProjectHistoryPage(response, 0);
+    assert.ok(normalized);
+    assert.equal(normalized.content[0].inputMode, 'text');
+    assert.equal(normalized.content[0].workingRevision, null);
+    assert.equal(normalized.content[0].savedRevision, null);
+});
+
 test('Project History page rejects malformed paging metadata or incomplete summary identity', () => {
     assert.equal(normalizeDesignProjectHistoryPage(page([project('project-a')]), 1), null);
     assert.equal(normalizeDesignProjectHistoryPage(page([project('')]), 0), null);
     assert.equal(normalizeDesignProjectHistoryPage(page([project('project-a', { status: '' })]), 0), null);
+    assert.equal(normalizeDesignProjectHistoryPage(page([project('project-a', { styleId: null })]), 0), null);
+    assert.equal(normalizeDesignProjectHistoryPage(page([project('project-a', { inputMode: null })]), 0), null);
     assert.equal(normalizeDesignProjectHistoryPage(page([], { last: false }), 0), null);
 });
 

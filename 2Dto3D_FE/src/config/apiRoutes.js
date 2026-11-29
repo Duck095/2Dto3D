@@ -26,6 +26,8 @@ export const API_ROUTES = Object.freeze({
         projectModelApproval: (projectId, modelVersionId) => `/ai-studio/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(modelVersionId)}/approval`,
         projectModelArtifact: (projectId, modelVersionId) => `/ai-studio/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(modelVersionId)}/artifact`,
         projectModelPrintReadiness: (projectId, modelVersionId) => `/ai-studio/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(modelVersionId)}/print-readiness`,
+        projectModelOperations: (projectId, modelVersionId) => `/ai-studio/projects/${encodeURIComponent(projectId)}/models/${encodeURIComponent(modelVersionId)}/operations`,
+        projectFinalDesign: (projectId) => `/ai-studio/projects/${encodeURIComponent(projectId)}/final-design`,
     }),
     memberships: Object.freeze({
         plans: '/memberships/plans',

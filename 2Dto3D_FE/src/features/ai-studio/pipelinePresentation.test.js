@@ -1,21 +1,64 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as pipelinePresentation from './pipelinePresentation.js';
 import {
     MAX_AUTOMATIC_PIPELINE_READS,
     PIPELINE_POLL_INTERVAL_MS,
+    canRetryReferenceGeneration,
     classifyPipelineReadError,
     getPipelineJobFailureMessage,
     getPipelineStatusLabel,
+    getDefaultModelVersion,
     getProjectPipelineStateForOwner,
     hasActivePipelineJobs,
     normalizeProjectPipeline,
     shouldContinuePipelinePolling,
 } from './pipelinePresentation.js';
+import { getOperationCreditSummary } from './modelOperationsPresentation.js';
 
 const timestamp = '2026-11-17T03:00:00Z';
+
+test('model restore defaults to the latest version with an artifact when a newer version failed', () => {
+    const versions = [
+        { modelVersionId: 'model-v1', versionNumber: 1, status: 'CHANGES_REQUESTED', artifactAvailable: true },
+        { modelVersionId: 'model-v2', versionNumber: 2, status: 'FAILED', artifactAvailable: false },
+    ];
+    assert.equal(getDefaultModelVersion(versions), versions[0]);
+    assert.equal(getDefaultModelVersion([{ ...versions[1], modelVersionId: 'model-only-v2' }]).modelVersionId, 'model-only-v2');
+    assert.equal(getDefaultModelVersion([]), null);
+});
+
+test('a queued IMAGE request is reported as already queued instead of a reference revision', () => {
+    const message = pipelinePresentation.getReferenceGenerationBlockReason('project-1', {
+        projectStatus: 'REFERENCES_QUEUED',
+        referenceVersions: [{ versionId: 'ref-1', status: 'GENERATING' }],
+        jobs: [{ stage: 'REFERENCE_IMAGE', status: 'PENDING', attemptCount: 0 }],
+    });
+    assert.match(message, /đã xếp hàng/i);
+    assert.doesNotMatch(message, /revision/i);
+});
+
+test('an existing reference history without an active reference job requires revision selection', () => {
+    const message = pipelinePresentation.getReferenceGenerationBlockReason('project-1', {
+        projectStatus: 'REFERENCES_REVIEW',
+        referenceVersions: [{ versionId: 'ref-1', status: 'READY_FOR_REVIEW' }],
+        jobs: [{ stage: 'REFERENCE_IMAGE', status: 'COMPLETED', attemptCount: 1 }],
+    });
+    assert.match(message, /revision/i);
+});
+
+test('cancelled reference jobs leave failed projects retryable', () => {
+    assert.equal(canRetryReferenceGeneration('FAILED', { stage: 'REFERENCE_IMAGE', status: 'CANCELLED' }), true);
+    assert.equal(canRetryReferenceGeneration('FAILED', { stage: 'REFERENCE_IMAGE', status: 'FAILED' }), true);
+    assert.equal(canRetryReferenceGeneration('FAILED', { stage: 'MODEL_MESH', status: 'CANCELLED' }), false);
+    assert.equal(canRetryReferenceGeneration('REFERENCES_QUEUED', { stage: 'REFERENCE_IMAGE', status: 'CANCELLED' }), false);
+});
+
 const emptyPipeline = (projectId = 'project-1') => ({
     projectId,
     projectStatus: 'DRAFT',
+    referenceProviderAvailable: true,
+    modelProviderAvailable: true,
     referenceVersions: [],
     modelVersions: [],
     jobs: [],
@@ -25,6 +68,8 @@ function populatedPipeline(projectId = 'project-1') {
     return {
         projectId,
         projectStatus: 'MODEL_GENERATING',
+        referenceProviderAvailable: true,
+        modelProviderAvailable: true,
         referenceVersions: [
             { versionId: 'ref-1', versionNumber: 1, status: 'APPROVED', availableViews: ['front', 'left'], parentVersionId: null, createdAt: timestamp },
             { versionId: 'ref-2', versionNumber: 2, status: 'READY_FOR_REVIEW', availableViews: ['front', 'back'], parentVersionId: 'ref-1', createdAt: timestamp },
@@ -44,6 +89,94 @@ test('accepts a valid empty Pipeline and preserves empty arrays without invented
     assert.deepEqual(normalizeProjectPipeline(emptyPipeline(), 'project-1'), {
         ...emptyPipeline(), referenceVersions: [], modelVersions: [], jobs: [],
     });
+});
+
+test('normalizes model printability by version hash and active operations extend polling', () => {
+    const digest = 'a'.repeat(64);
+    const response = {
+        ...emptyPipeline(),
+        inputMode: 'MULTI',
+        operations: [{
+            operationId: 'operation-1', operationType: 'ANALYZE_PRINTABILITY',
+            sourceModelVersionId: 'model-1', outputModelVersionId: null,
+            status: 'PROCESSING', providerTaskReference: 'meshy-task-1', safeErrorCode: null,
+            creditsReserved: 0, creditsConsumed: 0, reservationStatus: null,
+            createdAt: timestamp, updatedAt: timestamp,
+        }],
+        modelVersions: [{
+            modelVersionId: 'model-1', versionNumber: 1, referenceVersionId: 'ref-1',
+            status: 'APPROVED', supersedesModelVersionId: null, artifactAvailable: true, createdAt: timestamp,
+            splitEligible: true, printability: { state: 'CHECKING', artifactSha256: digest, report: null,
+                providerTaskReference: 'meshy-task-1', safeErrorCode: null },
+        }],
+    };
+    const normalized = normalizeProjectPipeline(response, 'project-1');
+    assert.equal(normalized.inputMode, 'MULTI');
+    assert.equal(normalized.modelVersions[0].splitEligible, true);
+    assert.equal(normalized.modelVersions[0].printability.artifactSha256, digest);
+    assert.equal(normalized.operations[0].operationId, 'operation-1');
+    assert.equal(hasActivePipelineJobs(normalized), true);
+});
+
+test('accepts a serialized legacy Pipeline with lowercase mode and nullable V29 operation fields', () => {
+    const response = {
+        ...emptyPipeline(),
+        projectStatus: 'COMPLETED',
+        inputMode: 'image',
+        modelVersions: [{
+            modelVersionId: 'model-legacy', versionNumber: 1, referenceVersionId: 'ref-legacy',
+            status: 'APPROVED', supersedesModelVersionId: null, artifactAvailable: true, createdAt: timestamp,
+            splitEligible: false, splitIneligibleReason: 'SOURCE_MODEL_UNAVAILABLE', splitPartCount: null,
+            printability: { state: 'UNAVAILABLE', report: null, artifactSha256: null,
+                providerTaskReference: null, safeErrorCode: null },
+        }],
+        jobs: [{ jobId: 'job-legacy', stage: 'MODEL_MESH', status: 'COMPLETED', safeErrorCode: null,
+            attemptCount: 1, createdAt: timestamp, updatedAt: timestamp, conversationRevisionId: null }],
+        operations: [{ operationId: 'job-legacy', operationType: 'MODEL_MESH', sourceModelVersionId: null,
+            outputModelVersionId: 'model-legacy', status: 'COMPLETED', providerTaskReference: 'provider-task',
+            safeErrorCode: null, creditsReserved: 0, creditsConsumed: null, reservationStatus: 'SETTLED',
+            createdAt: timestamp, updatedAt: timestamp }],
+    };
+
+    const normalized = normalizeProjectPipeline(response, 'project-1');
+    assert.ok(normalized);
+    assert.equal(normalized.inputMode, 'IMAGE');
+    assert.equal(normalized.modelVersions[0].partCount, null);
+    assert.equal(normalized.modelVersions[0].printability.artifactSha256, null);
+    assert.equal(normalized.operations[0].operationType, 'MODEL_MESH');
+    assert.equal(normalized.operations[0].sourceModelVersionId, null);
+    assert.equal(normalized.operations[0].creditsConsumed, null);
+    assert.match(getOperationCreditSummary(normalized.operations[0]), /chưa có dữ liệu/i);
+});
+
+test('preserves nullable final design metadata without claiming printability', () => {
+    const response = { ...emptyPipeline(), finalDesign: {
+        modelVersionId: 'model-final', printabilityState: null, artifactSha256: null,
+        finalizedAt: null, productionEligible: false, productionReadiness: 'NOT_A_MANUFACTURING_CLEARANCE',
+    } };
+    const normalized = normalizeProjectPipeline(response, 'project-1');
+    assert.ok(normalized);
+    assert.equal(normalized.finalDesign.printabilityState, null);
+    assert.equal(normalized.finalDesign.artifactSha256, null);
+    assert.equal(normalized.finalDesign.finalizedAt, null);
+    assert.equal(normalized.finalDesign.productionEligible, false);
+});
+
+test('final design selection remains bound to the selected version printability digest after reload', () => {
+    const digest = 'b'.repeat(64);
+    const pipeline = normalizeProjectPipeline({
+        ...emptyPipeline(),
+        finalDesign: { modelVersionId: 'model-final', printabilityState: 'PASS', artifactSha256: digest, finalizedAt: timestamp },
+    }, 'project-1');
+    assert.deepEqual(pipeline.finalDesign, {
+        modelVersionId: 'model-final', printabilityState: 'PASS', artifactSha256: digest, finalizedAt: timestamp,
+        productionEligible: false, productionReadiness: 'NOT_A_MANUFACTURING_CLEARANCE',
+    });
+});
+
+test('rejects malformed operation records instead of showing untrusted version or billing associations', () => {
+    const response = { ...emptyPipeline(), operations: [{ operationId: 'op', operationType: 'REPAIR', status: 'PENDING' }] };
+    assert.equal(normalizeProjectPipeline(response, 'project-1'), null);
 });
 
 test('normalizes multiple versions and jobs without inferring job-to-version associations', () => {
@@ -87,12 +220,29 @@ test('accepts nullable DTO fields without inventing replacement values', () => {
     assert.equal(pipeline.jobs[0].safeErrorCode, null);
 });
 
+test('preserves fail-closed provider availability from Backend status', () => {
+    const input = { ...emptyPipeline(), referenceProviderAvailable: false, modelProviderAvailable: false };
+    const pipeline = normalizeProjectPipeline(input, 'project-1');
+    assert.equal(pipeline.referenceProviderAvailable, false);
+    assert.equal(pipeline.modelProviderAvailable, false);
+    const legacyPipeline = emptyPipeline();
+    delete legacyPipeline.referenceProviderAvailable;
+    delete legacyPipeline.modelProviderAvailable;
+    const legacyNormalized = normalizeProjectPipeline(legacyPipeline, 'project-1');
+    assert.equal(legacyNormalized.referenceProviderAvailable, false);
+    assert.equal(legacyNormalized.modelProviderAvailable, false);
+});
+
 test('rejects a mismatched project ID and missing required arrays', () => {
     assert.equal(normalizeProjectPipeline(emptyPipeline('foreign-project'), 'project-1'), null);
     for (const field of ['referenceVersions', 'modelVersions', 'jobs']) {
         const malformed = emptyPipeline();
         delete malformed[field];
         assert.equal(normalizeProjectPipeline(malformed, 'project-1'), null, `${field} is required`);
+    }
+    for (const field of ['referenceProviderAvailable', 'modelProviderAvailable']) {
+        const malformed = { ...emptyPipeline(), [field]: 'yes' };
+        assert.equal(normalizeProjectPipeline(malformed, 'project-1'), null, `${field} must be boolean when present`);
     }
 });
 
@@ -140,6 +290,10 @@ test('polls only for PENDING or PROCESSING jobs', () => {
     }
     assert.equal(PIPELINE_POLL_INTERVAL_MS, 8000);
     assert.equal(MAX_AUTOMATIC_PIPELINE_READS, 15);
+});
+
+test('maps provider transport unavailability to a clear customer-safe failure message', () => {
+    assert.match(getPipelineJobFailureMessage({ status: 'FAILED', safeErrorCode: 'PROVIDER_UNAVAILABLE' }), /provider|nhà cung cấp/i);
 });
 
 test('polling decision stops at the configured budget or when the page is hidden', () => {

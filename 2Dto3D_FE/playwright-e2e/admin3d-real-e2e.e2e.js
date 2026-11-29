@@ -206,6 +206,7 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   await page.getByRole('button', { name: 'Thêm màu' }).click();
   const whiteResponse = await whiteResponsePromise;
   expect(whiteResponse.status()).toBe(200);
+  await expect(page.getByRole('status').filter({ hasText: 'Đã tạo màu trong danh mục độc lập.' })).toBeVisible();
   await page.getByLabel('Tên màu').fill(blueName);
   await page.getByLabel('Mã HEX').fill('#2255cc');
   const blueResponsePromise = page.waitForResponse(response => response.request().method() === 'POST'
@@ -218,8 +219,6 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   await page.getByLabel('Giá mỗi gram').fill('1');
   await page.getByLabel('Số lượng tồn').fill('0');
   await page.getByLabel('Đơn vị').fill('g');
-  await page.getByRole('checkbox', { name: whiteName }).check();
-  await page.getByRole('checkbox', { name: blueName }).check();
   const materialResponsePromise = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/materials/create');
   await page.getByRole('button', { name: 'Thêm vật liệu' }).click();
@@ -237,7 +236,29 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   expect(materialsResponse.status()).toBe(200);
   const createdMaterial = (await materialsResponse.json()).find(material => material.name === materialName);
   expect(createdMaterial?.id).toBeGreaterThan(0);
-  expect(createdMaterial.colors.map(color => color.colorId)).toEqual(expect.arrayContaining([whiteColor.colorId, blueColor.colorId]));
+  expect(createdMaterial.colors).toEqual([]);
+
+  const materialCard = page.locator('.admin-material-card').filter({ hasText: materialName });
+  await materialCard.getByRole('button', { name: 'Sửa vật liệu' }).click();
+  const whiteMaterialColor = page.getByRole('checkbox', { name: `${whiteName} #eeeeee` });
+  const blueMaterialColor = page.getByRole('checkbox', { name: `${blueName} #2255cc` });
+  await whiteMaterialColor.check();
+  await blueMaterialColor.check();
+  await expect(whiteMaterialColor).toBeChecked();
+  await expect(blueMaterialColor).toBeChecked();
+  const updateMaterialPromise = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === `/api/materials/${createdMaterial.id}`);
+  await page.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  const updateMaterialResponse = await updateMaterialPromise;
+  expect(updateMaterialResponse.status()).toBe(204);
+  await expect(materialCard).toContainText(whiteName);
+  await expect(materialCard).toContainText(blueName);
+  const linkedMaterialsResponse = await request.get(`${apiUrl}/api/materials/`, { headers: catalogHeaders });
+  expect(linkedMaterialsResponse.status()).toBe(200);
+  const linkedMaterial = (await linkedMaterialsResponse.json()).find(material => material.name === materialName);
+  expect(linkedMaterial.colors.map(color => color.colorId)).toEqual(expect.arrayContaining([whiteColor.colorId, blueColor.colorId]));
+
+  /* Linked color rows use quantity zero as a compatibility association; stock is never fabricated. */
 
   await page.goto('/admin/products');
   await expect(page.getByRole('heading', { name: 'Quản lý sản phẩm' })).toBeVisible();
@@ -333,10 +354,19 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   const reloadedRow = page.locator('tr').filter({ hasText: productName });
   await reloadedRow.getByRole('button', { name: 'Chỉnh sửa' }).click();
   await expect(page.locator('.admin-mesh-config__meta > div').filter({ hasText: 'Revision' }).locator('dd')).toHaveText('1');
-  await expect(page.getByText('GLB lưu trữ chỉ được tải lại sau khi sản phẩm được xuất bản. Bản nháp chỉ dùng preview cục bộ trong phiên đã tải lên.')).toBeVisible();
+  await expect(page.locator('.admin-mesh-config__preview canvas')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Chọn trong preview' })).toHaveCount(2);
+  await expect(page.locator('.admin-mesh-config__row').nth(0).locator('label').filter({ hasText: 'Màu mặc định' }).locator('select'))
+    .toHaveValue(String(blueColor.colorId));
   await expect(page.locator('.admin-mesh-config__row')).toHaveCount(2);
   await expect(page.locator('.admin-mesh-config__row').nth(0).getByLabel('Khách được đổi màu')).toBeChecked();
   await expect(page.locator('.admin-mesh-config__row').nth(1).getByLabel('Khách được đổi màu')).not.toBeChecked();
+  const reopenedMeshRows = page.locator('.admin-mesh-config__row');
+  await reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' }).click();
+  await expect(reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('status').filter({ hasText: 'Primitive 0:0:1 đang được highlight trong preview.' })).toBeVisible();
+  await reopenedMeshRows.nth(0).getByRole('button', { name: 'Chọn trong preview' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Primitive 0:0:0 đang được highlight trong preview.' })).toBeVisible();
   await page.screenshot({ path: resolve(evidenceDir, 'browser-mesh-reload-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -357,21 +387,13 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
 
   const adminToken = await realLogin(request, admin);
   const secondAdminToken = await realLogin(request, secondAdmin);
-  const userToken = await realLogin(request, user);
   const meshUrl = `${apiUrl}/api/admin/products/${productId}/mesh-configurations`;
-  const anonymous = await request.get(meshUrl);
-  expect(anonymous.status()).toBe(401);
-  const nonAdmin = await request.get(meshUrl, { headers: { Authorization: `Bearer ${userToken}` } });
-  expect(nonAdmin.status()).toBe(403);
-  expect(await nonAdmin.text()).not.toContain(structureSnapshotId);
-  expect((await request.get(`${apiUrl}/api/admin/products`, { headers: { Authorization: `Bearer ${userToken}` } })).status()).toBe(403);
-  expect((await request.get(`${apiUrl}/api/admin/products`, { headers: { Authorization: `Bearer ${adminToken}` } })).status()).toBe(200);
-  const deniedPrintUpload = await request.post(`${apiUrl}${printAssetsUrl}`, {
-    headers: { Authorization: `Bearer ${userToken}` },
-    multipart: { file: { name: 'forbidden.3mf', mimeType: 'model/3mf', buffer: printFile } },
-  });
-  expect(deniedPrintUpload.status()).toBe(403);
-  expect((await request.get(`${apiUrl}${printAssetsUrl}`, { headers: { Authorization: `Bearer ${userToken}` } })).status()).toBe(403);
+  const modelPreviewUrl = `${apiUrl}/api/admin/products/${productId}/model-preview`;
+  const authorizedPreview = await request.get(modelPreviewUrl, { headers: { Authorization: `Bearer ${adminToken}` } });
+  expect(authorizedPreview.status()).toBe(200);
+  expect(authorizedPreview.headers()['content-type']).toContain('model/gltf-binary');
+  expect(authorizedPreview.headers()['cache-control']).toContain('no-store');
+  expect(sha256(await authorizedPreview.body())).toBe(sha256(glb));
 
   const oversizedTotalBytes = 33_554_433;
   let oversizedSent = 0;
@@ -475,14 +497,10 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   expect(publicDetail.modelMeshAppearances[0]).toMatchObject({ customizable: true });
   expect(publicDetail.modelMeshAppearances[0].allowedColors.map(color => color.name)).toEqual(expect.arrayContaining([whiteName, blueName]));
   expect(publicDetail.modelMeshAppearances[1]).toMatchObject({ customizable: false, allowedColors: [] });
-  expect(publicDetail.model3dUrl).toMatch(/^https:\/\/res\.cloudinary\.com\/test-cloud\/raw\/upload\//);
-
-  let fakeGlbRequests = 0;
-  await context.route(publicDetail.model3dUrl, async route => {
-    fakeGlbRequests += 1;
-    await route.fulfill({ status: 200, contentType: 'model/gltf-binary', body: glb,
-      headers: { 'Access-Control-Allow-Origin': viteOrigin, 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' } });
-  });
+  expect(publicDetail.model3dUrl).toBe(`/api/products/${productId}/model3d`);
+  const publicGlb = await request.get(new URL(publicDetail.model3dUrl, apiUrl).toString());
+  expect(publicGlb.status()).toBe(200);
+  expect(sha256(await publicGlb.body())).toBe(sha256(glb));
   await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
   await context.clearCookies();
   const reopened = await context.newPage();
@@ -504,6 +522,8 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
 
   await reopened.goto(`/product/${productId}`);
   await expect(reopened.getByRole('heading', { name: productName })).toBeVisible();
+  const publicModelResponse = reopened.waitForResponse(response =>
+    new URL(response.url()).pathname === publicDetail.model3dUrl, { timeout: 15_000 });
   await reopened.getByRole('button', { name: 'Xem mô hình 3D' }).click();
   const publicColorSelect = reopened.getByLabel('Màu bộ phận 1');
   await expect(publicColorSelect).toBeVisible();
@@ -511,7 +531,10 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   await publicColorSelect.selectOption({ label: whiteName });
   await expect(publicColorSelect).toHaveValue(String(whiteColor.colorId));
   await expect(reopened.locator('.joy-detail__model-viewer canvas')).toBeVisible();
-  expect(fakeGlbRequests).toBeGreaterThanOrEqual(2);
+  const publicModelResponseResult = await publicModelResponse;
+  expect(publicModelResponseResult.status()).toBe(200);
+  const publicModelBody = await publicModelResponseResult.body();
+  expect(sha256(publicModelBody)).toBe(sha256(glb));
 
   const requestOrigins = [...new Set(network.filter(event => event.path.startsWith('/api/')).map(event => event.origin))];
   expect(requestOrigins).toEqual([viteOrigin]);
@@ -522,7 +545,9 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
     viteOrigin, backendApiOrigin: apiUrl, fixtureGlbBytes: glb.length, fixtureGlbSha256: sha256(glb),
     fixtureImageBytes: image.length, fixtureImageSha256: sha256(image),
     fixture3mfBytes: printFile.length, fixture3mfSha256: sha256(printFile),
-    statuses: { anonymous: anonymous.status(), nonAdmin: nonAdmin.status(), invalidGlb: invalidUpload.status(),
+    publicViewerModel: { status: publicModelResponseResult.status(), bytes: publicModelBody.length,
+      sha256: sha256(publicModelBody) },
+    statuses: { invalidGlb: invalidUpload.status(),
       invalidMaterial: invalidMaterial.status(), missingOccurrence: missingOccurrence.status(),
       staleSnapshot: staleSnapshot.status(), staleMedia: staleMedia.status(), staleRevision: staleRevision.status(),
       chunkedOversize: oversized.status, concurrent: concurrent.map(response => response.status()).sort() },

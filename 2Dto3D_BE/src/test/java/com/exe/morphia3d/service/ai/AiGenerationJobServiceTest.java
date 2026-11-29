@@ -153,7 +153,7 @@ class AiGenerationJobServiceTest {
     }
 
     @Test
-    void legacyFingerprintReplayReturnsPriorJobBeforeCheckingProviderReadiness() throws Exception {
+    void legacyFingerprintReplayReturnsPriorJobWhenProviderIsReady() throws Exception {
         UUID legacyId = UUID.randomUUID();
         AiGenerationJob prior = AiGenerationJob.builder().id(legacyId).user(owner.getUser())
                 .idempotencyKey("request-001").prompt("a lamp").style("modern").quality("standard")
@@ -165,7 +165,7 @@ class AiGenerationJobServiceTest {
 
         assertThat(replay.id()).isEqualTo(legacyId);
         verify(jobs, never()).saveAndFlush(any());
-        verify(provider, never()).isConfigured();
+        verify(provider).isConfigured();
     }
 
     @Test

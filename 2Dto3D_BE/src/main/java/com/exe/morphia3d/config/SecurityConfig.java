@@ -60,9 +60,13 @@ public class SecurityConfig {
             allowedOrigins.add("http://127.0.0.1:3001");
             allowedOrigins.add("http://127.0.0.1:8088");
         }
+        if (environment.acceptsProfiles(Profiles.of("persistent-test"))) {
+            allowedOrigins.add("http://127.0.0.1:3001");
+        }
         configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With", "Idempotency-Key"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Range", "X-Requested-With", "Idempotency-Key"));
+        configuration.setExposedHeaders(List.of("Accept-Ranges", "Content-Range", "Content-Length"));
         configuration.setAllowCredentials(true); // Cho phép gửi Token/Cookie
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
@@ -119,9 +123,13 @@ public class SecurityConfig {
                                 "/api/colors/**",
                                 "/api/products",
                                 "/api/products/*",
+                                "/api/products/*/model3d",
                                 "/api/designer-models",
                                 "/api/designer-models/*").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/api/products/*/model3d").permitAll()
                         .requestMatchers("/api/admin/staff/**").hasRole("ADMIN")
+                        .requestMatchers("/api/admin/ai-studio/providers/**").hasRole("ADMIN")
+                        .requestMatchers("/api/admin/ai-studio/jobs/**").hasRole("ADMIN")
                         .requestMatchers("/api/admin/tasks/**").hasRole("ADMIN")
                         .requestMatchers("/api/admin/products", "/api/admin/products/**").hasRole("ADMIN")
                         .requestMatchers("/api/v1/me/tasks/**").hasAuthority("internal.employee.access")
