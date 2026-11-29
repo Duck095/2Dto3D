@@ -12,8 +12,8 @@ class PromptNormalizationServiceTest {
     void normalizesDeterministicallyAndPreservesOriginalUnicodeIdeaExactly() {
         String idea = "  Mèo Mây – màu xanh ngọc, nhựa resin mờ; giữ chữ ‘Mây’ và ngôi sao nhỏ!\n";
 
-        NormalizedPrompt first = service.normalize(idea, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "cute-mascot");
-        NormalizedPrompt second = service.normalize(idea, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "cute-mascot");
+        NormalizedPrompt first = service.normalize(idea, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "cute-mascot", "v1");
+        NormalizedPrompt second = service.normalize(idea, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "cute-mascot", "v1");
 
         assertThat(first.originalIdea()).isEqualTo(idea);
         assertThat(first.normalizedText()).isEqualTo(second.normalizedText());
@@ -33,7 +33,31 @@ class PromptNormalizationServiceTest {
     }
 
     @Test
-    void v2PromptUsesEveryStructuredProfileFieldAndKeepsV1AsDefault() {
+    void newProjectsUseStructuredProductSpecificProfilesByDefault() {
+        String idea = "Keep the supplied subject and requested colors exactly.";
+        NormalizedPrompt ordinaryKeychain = service.normalize(idea, ProductType.KEYCHAIN,
+                KeychainVariant.ORDINARY, "cute-mascot");
+        NormalizedPrompt clickKeychain = service.normalize(idea, ProductType.KEYCHAIN,
+                KeychainVariant.CLICK, "mini-chibi");
+        NormalizedPrompt nightLight = service.normalize(idea, ProductType.NIGHT_LIGHT,
+                null, "minimalist-glow");
+        NormalizedPrompt figure = service.normalize(idea, ProductType.FIGURE,
+                null, "chibi-collectible");
+
+        assertThat(ordinaryKeychain.profileVersion()).isEqualTo("v2");
+        assertThat(ordinaryKeychain.normalizedText()).contains(idea, "clear attachment zone", "Do not invent a ring");
+        assertThat(clickKeychain.profileVersion()).isEqualTo("v2");
+        assertThat(clickKeychain.normalizedText()).contains("button travel region", "without prescribing mechanism dimensions");
+        assertThat(nightLight.profileVersion()).isEqualTo("v2");
+        assertThat(nightLight.normalizedText()).contains("diffusing region", "electrical", "dimensions require separate engineering validation")
+                .contains("Do not add a switch");
+        assertThat(figure.profileVersion()).isEqualTo("v2");
+        assertThat(figure.normalizedText()).contains("identity", "requested pose", "contact points")
+                .doesNotContain("printability verified");
+    }
+
+    @Test
+    void v2PromptUsesEveryStructuredProfileFieldAndIsTheDefaultForNewProjects() {
         String idea = "Mèo Mây – giữ nguyên chữ ‘Mây’, màu khách nêu và nét mặt bình tĩnh.\nKhông thêm phụ kiện.";
         StyleProfile profile = new StyleProfileCatalog().require(ProductType.KEYCHAIN, KeychainVariant.ORDINARY,
                 "chibi", "v2");
@@ -47,7 +71,7 @@ class PromptNormalizationServiceTest {
         assertThat(prompt.normalizedText()).contains("PROPORTIONS", "GEOMETRY", "EXPRESSION", "SIGNATURE DETAILS",
                 "COMPLEXITY", "PRODUCT CONSTRAINTS", "DO NOT ADD");
         assertThat(service.normalize(idea, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "chibi").profileVersion())
-                .isEqualTo("v1");
+                .isEqualTo("v2");
     }
 
     @Test

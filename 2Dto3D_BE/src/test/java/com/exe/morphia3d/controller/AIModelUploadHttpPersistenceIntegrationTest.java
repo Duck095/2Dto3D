@@ -119,7 +119,8 @@ class AIModelUploadHttpPersistenceIntegrationTest {
             String urlPath = intent.mediaKind() == MediaKind.MODEL_3D
                     ? intent.publicId() : intent.publicId() + "." + format;
             String secureUrl = "https://res.cloudinary.com/test-cloud/" + intent.resourceType()
-                    + "/upload/v1/" + urlPath;
+                    + ("authenticated".equals(intent.deliveryType())
+                    ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/") + urlPath;
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud",
                     "test-asset-" + intent.mediaAssetId(), intent.publicId(), intent.mediaKind(),
                     intent.resourceType(), intent.deliveryType(), format, media.byteCount(), 1, secureUrl);

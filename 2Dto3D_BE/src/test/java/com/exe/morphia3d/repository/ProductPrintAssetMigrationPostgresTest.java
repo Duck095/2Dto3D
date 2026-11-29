@@ -35,6 +35,8 @@ class ProductPrintAssetMigrationPostgresTest {
         bootstrap = new JdbcTemplate(new DriverManagerDataSource(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
         createRestrictedRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
         Flyway baseline = flyway("14");
         baseline.migrate();
         bootstrap.execute("GRANT REFERENCES ON TABLE public.model_3d, public.media_asset, public.materials, public.users TO admin3d_owner");

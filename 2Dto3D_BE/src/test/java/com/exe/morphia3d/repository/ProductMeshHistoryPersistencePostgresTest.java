@@ -63,6 +63,8 @@ class ProductMeshHistoryPersistencePostgresTest {
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
         bootstrap = new JdbcTemplate(bootstrapDataSource);
         provisionTestRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
 
         Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), "admin3d_migrator", MIGRATOR_PASSWORD)

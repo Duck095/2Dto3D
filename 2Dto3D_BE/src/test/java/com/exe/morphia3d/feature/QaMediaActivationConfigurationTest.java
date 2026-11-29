@@ -27,6 +27,7 @@ import org.springframework.core.env.PropertiesPropertySource;
 import org.springframework.mock.env.MockEnvironment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class QaMediaActivationConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -176,6 +177,45 @@ class QaMediaActivationConfigurationTest {
     void mixedQaAndNonQaProfilesAreRejected() {
         runner.withInitializer(context -> context.getEnvironment().setActiveProfiles("qa", "local"))
                 .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void persistentTestProfileResolvesToAnExplicitProviderDisabledMode() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("persistent-test");
+
+        assertThat(QaMediaActivation.resolve(environment).mode().name()).isEqualTo("PERSISTENT_TEST_DISABLED");
+    }
+
+    @Test
+    void persistentTestProfileRejectsProfileCombinations() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("persistent-test", "local");
+
+        assertThatThrownBy(() -> QaMediaActivation.resolve(environment))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("persistent-test profile to be active by itself");
+    }
+
+    @Test
+    void persistentTestProfileRejectsQaLiveActivationSettings() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("persistent-test");
+        environment.setProperty("app.qa-media.live-enabled", "true");
+
+        assertThatThrownBy(() -> QaMediaActivation.resolve(environment))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("QA media activation settings cannot be used outside the qa profile");
+    }
+
+    @Test
+    void persistentTestAllowsExplicitlyFalseQaLiveFlags() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("persistent-test");
+        environment.setProperty("app.qa-media.live-enabled", "false");
+        environment.setProperty("QA_MEDIA_LIVE_APPROVED", "false");
+
+        assertThat(QaMediaActivation.resolve(environment).mode().name()).isEqualTo("PERSISTENT_TEST_DISABLED");
     }
 
     @Test

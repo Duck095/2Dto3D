@@ -82,6 +82,34 @@ public class MediaUrlResolver {
         }
     }
 
+    /** Validates a persisted GLB delivery identity without returning the Cloudinary URL to a client. */
+    public boolean isValidModelAsset(MediaAsset asset) {
+        if (resolve(asset, MediaKind.MODEL_3D) != null) return true;
+        if (asset == null || asset.getId() == null || asset.getId() <= 0 || asset.getOperationId() == null
+                || cloudName == null || cloudName.isBlank() || asset.getProvider() != MediaProvider.CLOUDINARY
+                || !cloudName.equals(asset.getCloudName()) || asset.getMediaKind() != MediaKind.MODEL_3D
+                || asset.getState() != MediaAssetState.ATTACHED || asset.getProviderAssetId() == null
+                || asset.getProviderAssetId().isBlank() || asset.getByteCount() == null || asset.getByteCount() <= 0
+                || asset.getProviderVersion() == null || asset.getProviderVersion() <= 0
+                || !"raw".equals(asset.getResourceType()) || !"authenticated".equals(asset.getDeliveryType())
+                || !"glb".equals(normalizeFormat(asset.getFormat()))) return false;
+
+        String expectedPublicId = "product-media/models/" + asset.getOperationId() + "/" + asset.getId() + ".glb";
+        if (!expectedPublicId.equals(asset.getPublicId())) return false;
+        try {
+            URI uri = URI.create(asset.getSecureUrl());
+            String path = uri.getPath();
+            String prefix = "/" + cloudName + "/raw/authenticated/";
+            String suffix = "/v" + asset.getProviderVersion() + "/" + expectedPublicId;
+            return "https".equalsIgnoreCase(uri.getScheme()) && DELIVERY_HOST.equalsIgnoreCase(uri.getHost())
+                    && (uri.getPort() == -1 || uri.getPort() == 443) && uri.getUserInfo() == null
+                    && uri.getQuery() == null && uri.getFragment() == null && path != null
+                    && path.startsWith(prefix) && path.endsWith(suffix);
+        } catch (IllegalArgumentException invalidUrl) {
+            return false;
+        }
+    }
+
     private String normalizeFormat(String format) {
         if (format == null) {
             return "";

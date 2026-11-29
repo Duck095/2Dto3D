@@ -86,6 +86,30 @@ class MediaUrlResolverTest {
         assertThat(resolver.resolve(printAsset, MediaKind.PRINT_3MF)).isNull();
     }
 
+    @Test
+    void recognizesAuthenticatedGlbForBackendRouteButNeverReturnsProviderUrl() {
+        MediaAsset model = asset(13L, MediaKind.MODEL_3D, "glb", "raw", "/test-cloud/raw/authenticated/v7/"
+                + "product-media/models/" + OPERATION_ID + "/13.glb");
+        model.setDeliveryType("authenticated");
+
+        assertThat(resolver.isValidModelAsset(model)).isTrue();
+        assertThat(resolver.resolve(model, MediaKind.MODEL_3D)).isNull();
+    }
+
+    @Test
+    void rejectsAuthenticatedGlbWithUntrustedHostOrQuery() {
+        MediaAsset model = asset(13L, MediaKind.MODEL_3D, "glb", "raw", "/test-cloud/raw/authenticated/v7/"
+                + "product-media/models/" + OPERATION_ID + "/13.glb");
+        model.setDeliveryType("authenticated");
+
+        model.setSecureUrl("https://attacker.example/test-cloud/raw/authenticated/v7/"
+                + "product-media/models/" + OPERATION_ID + "/13.glb");
+        assertThat(resolver.isValidModelAsset(model)).isFalse();
+        model.setSecureUrl("https://res.cloudinary.com/test-cloud/raw/authenticated/v7/product-media/models/"
+                + OPERATION_ID + "/13.glb?signature=not-persistable");
+        assertThat(resolver.isValidModelAsset(model)).isFalse();
+    }
+
     private void assertRejected(MediaAsset valid, Consumer<MediaAsset> mutation) {
         MediaAsset candidate = asset(valid.getId(), valid.getMediaKind(), valid.getFormat(), valid.getResourceType(),
                 valid.getSecureUrl().substring("https://res.cloudinary.com".length()));

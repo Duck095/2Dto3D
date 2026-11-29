@@ -18,7 +18,7 @@ class StyleProfileCatalogTest {
                 "minimalist-glow", "kawaii-night-light", "fantasy-glow", "geometric-glow", "architectural-miniature",
                 "chibi-collectible", "anime-figure", "cartoon-sculpture", "semi-realistic", "fantasy-sculpture", "low-poly-sculpture"));
         assertThat(catalog.all()).extracting(StyleProfile::styleId).doesNotHaveDuplicates().hasSize(20);
-        assertThat(catalog.all()).allSatisfy(profile -> assertThat(profile.version()).isEqualTo("v1"));
+        assertThat(catalog.all()).allSatisfy(profile -> assertThat(profile.version()).isEqualTo("v2"));
     }
 
     @Test
@@ -38,7 +38,8 @@ class StyleProfileCatalogTest {
     @Test
     void versionAwareLookupKeepsV1AndExposesTwentyV2Profiles() {
         assertThat(catalog.require(ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "chibi", "v1"))
-                .isEqualTo(catalog.require(ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "chibi"));
+                .isEqualTo(catalog.require(ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "chibi", "v1"));
+        assertThat(catalog.require(ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "chibi").version()).isEqualTo("v2");
 
         List<StyleProfile> v2Profiles = catalog.all("v2");
         assertThat(v2Profiles).hasSize(20).extracting(StyleProfile::styleId).doesNotHaveDuplicates()
@@ -87,9 +88,9 @@ class StyleProfileCatalogTest {
     }
 
     @Test
-    void v1PromptNormalizationOutputRemainsUnchanged() {
+    void explicitV1PromptNormalizationOutputRemainsUnchanged() {
         PromptNormalizationService normalization = new PromptNormalizationService(catalog);
-        assertThat(normalization.normalize(null, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "cute-mascot").normalizedText())
+        assertThat(normalization.normalize(null, ProductType.KEYCHAIN, KeychainVariant.ORDINARY, "cute-mascot", "v1").normalizedText())
                 .isEqualTo("Create a keychain design in the cute-mascot style (profile v1). Rounded cute mascot with friendly expression and simplified details. "
                         + "Keep a compact keychain body and a practical attachment point.  Preserve the customer's concept exactly, including subject identity, colors, materials, names, and requested details.");
     }

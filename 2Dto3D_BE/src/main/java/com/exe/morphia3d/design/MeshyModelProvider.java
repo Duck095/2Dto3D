@@ -17,5 +17,10 @@ public interface MeshyModelProvider {
     record ModelRequest(UUID jobId, String idempotencyKey, String normalizedPrompt,
                         List<ApprovedReference> approvedReferences, String revisionFeedback) { }
     enum TaskStatus { PENDING, PROCESSING, SUCCEEDED, FAILED, UNKNOWN }
-    record GeneratedModel(String mimeType, byte[] content, Long reportedUsageUnits) { }
+    record GeneratedModel(String mimeType, byte[] content, Long reportedUsageUnits,
+                          String providerModel, java.time.Instant taskCreatedAt, Long faceCount) {
+        public GeneratedModel(String mimeType, byte[] content, Long reportedUsageUnits) {
+            this(mimeType, content, reportedUsageUnits, null, null, null);
+        }
+    }
 }

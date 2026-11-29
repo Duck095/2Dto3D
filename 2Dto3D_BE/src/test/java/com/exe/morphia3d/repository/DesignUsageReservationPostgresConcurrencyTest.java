@@ -244,10 +244,11 @@ class DesignUsageReservationPostgresConcurrencyTest {
                 projectId, ownerId, "create-" + projectId, "a".repeat(64));
         jdbc.update("INSERT INTO design_reference_sets(reference_set_id,project_id,owner_user_id) VALUES (?,?,?)",
                 referenceSetId, projectId, ownerId);
-        jdbc.update("INSERT INTO design_reference_set_versions(reference_version_id,reference_set_id,project_id,owner_user_id,version_number,status,normalized_prompt,prompt_profile_version) VALUES (?,?,?, ?,1,'READY_FOR_REVIEW','quota test','v1')",
-                referenceVersionId, referenceSetId, projectId, ownerId);
-        jdbc.update("INSERT INTO design_pipeline_jobs(job_id,project_id,owner_user_id,stage,status,reference_version_id,idempotency_key,request_fingerprint) VALUES (?,?,?,'REFERENCE_IMAGE','PENDING',?,?,?)",
-                jobId, projectId, ownerId, referenceVersionId, "job-" + jobId, "b".repeat(64));
+        UUID source = DesignPipelineTestDatabaseSetup.insertRevision(jdbc, projectId, ownerId, 1, "quota test", "text");
+        jdbc.update("INSERT INTO design_reference_set_versions(reference_version_id,reference_set_id,project_id,owner_user_id,version_number,status,normalized_prompt,prompt_profile_version,conversation_revision_id) VALUES (?,?,?, ?,1,'READY_FOR_REVIEW','quota test','v1',?)",
+                referenceVersionId, referenceSetId, projectId, ownerId, source);
+        jdbc.update("INSERT INTO design_pipeline_jobs(job_id,project_id,owner_user_id,stage,status,reference_version_id,idempotency_key,request_fingerprint,conversation_revision_id) VALUES (?,?,?,'REFERENCE_IMAGE','PENDING',?,?,?,?)",
+                jobId, projectId, ownerId, referenceVersionId, "job-" + jobId, "b".repeat(64), source);
         return new SeededJob(jobId, ownerId);
     }
 

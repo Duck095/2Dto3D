@@ -149,10 +149,12 @@ class AIModelPersistenceServiceTest {
             MediaUploadIntent intent = lifecycle.claimUpload(operation, id);
             String resource = asset.getMediaKind() == MediaKind.IMAGE ? "image" : "raw";
             String suffix = asset.getMediaKind() == MediaKind.IMAGE ? "." + asset.getFormat() : "";
+            String deliveryPath = "authenticated".equals(asset.getDeliveryType())
+                    ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/";
             String url = "https://res.cloudinary.com/" + asset.getCloudName() + "/" + resource
-                    + "/upload/v1/" + intent.publicId() + suffix;
+                    + deliveryPath + intent.publicId() + suffix;
             lifecycle.recordUpload(intent, new MediaUploadResult(MediaProvider.CLOUDINARY, asset.getCloudName(),
-                    "asset-" + id, intent.publicId(), asset.getMediaKind(), resource, "upload", asset.getFormat(),
+                    "asset-" + id, intent.publicId(), asset.getMediaKind(), resource, asset.getDeliveryType(), asset.getFormat(),
                     asset.getByteCount(), 1, url));
         }
         return operation;

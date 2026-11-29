@@ -28,6 +28,7 @@ import java.util.UUID;
 public class DesignArtifactController {
     private final DesignProjectRepository projects;
     private final DesignProjectInputRepository inputs;
+    private final DesignConversationInputRepository conversationInputs;
     private final DesignReferenceSetRepository referenceSets;
     private final DesignReferenceSetVersionRepository referenceVersions;
     private final DesignReferenceSetViewRepository views;
@@ -39,8 +40,8 @@ public class DesignArtifactController {
     public DesignArtifactController(DesignProjectRepository projects, DesignProjectInputRepository inputs,
             DesignReferenceSetRepository referenceSets, DesignReferenceSetVersionRepository referenceVersions,
             DesignReferenceSetViewRepository views, DesignReferenceImageVersionRepository imageVersions,
-            DesignModelVersionRepository models, DesignArtifactStore artifacts, FeatureGate featureGate) {
-        this.projects=projects; this.inputs=inputs; this.referenceSets=referenceSets; this.referenceVersions=referenceVersions;
+            DesignModelVersionRepository models, DesignConversationInputRepository conversationInputs, DesignArtifactStore artifacts, FeatureGate featureGate) {
+        this.conversationInputs=conversationInputs; this.projects=projects; this.inputs=inputs; this.referenceSets=referenceSets; this.referenceVersions=referenceVersions;
         this.views=views; this.imageVersions=imageVersions; this.models=models; this.artifacts=artifacts; this.featureGate=featureGate;
     }
 
@@ -48,9 +49,14 @@ public class DesignArtifactController {
     public ResponseEntity<byte[]> input(@PathVariable UUID projectId, @PathVariable UUID inputId,
                                         @AuthenticationPrincipal UserPrincipal principal) {
         requireCustomer(principal); ownedProject(projectId, principal.getId());
+        var revisionInput = conversationInputs.findByIdAndProjectIdAndOwnerUserId(inputId, projectId, principal.getId());
+        if (revisionInput.isPresent()) {
+            var input = revisionInput.get();
+            return privateBytes(principal.getId(), projectId, input.getArtifactKey(), input.getMimeType(), "input-" + inputId);
+        }
         DesignProjectInput input = inputs.findByIdAndProjectIdAndOwnerUserId(inputId, projectId, principal.getId())
-                .orElseThrow(() -> notFound());
-        return privateBytes(principal.getId(), projectId, input.getArtifactKey(), input.getMimeType(), "input-" + input.getId());
+                .orElseThrow(DesignArtifactController::notFound);
+        return privateBytes(principal.getId(), projectId, input.getArtifactKey(), input.getMimeType(), "input-" + inputId);
     }
 
     @GetMapping("/references/{versionId}/views/{slot}")

@@ -13,7 +13,7 @@ public class PromptNormalizationService {
 
     public NormalizedPrompt normalize(String originalIdea, ProductType productType,
                                       KeychainVariant keychainVariant, String styleId) {
-        return normalize(originalIdea, productType, keychainVariant, styleId, StyleProfileCatalog.PROFILE_VERSION);
+        return normalize(originalIdea, productType, keychainVariant, styleId, StyleProfileCatalog.DEFAULT_PROFILE_VERSION);
     }
 
     public NormalizedPrompt normalize(String originalIdea, ProductType productType,

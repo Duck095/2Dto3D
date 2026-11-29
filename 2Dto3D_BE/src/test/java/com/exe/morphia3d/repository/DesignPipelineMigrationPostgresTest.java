@@ -3,6 +3,9 @@ package com.exe.morphia3d.repository;
 import com.exe.morphia3d.entity.DesignModelApproval;
 import com.exe.morphia3d.entity.DesignModelVersion;
 import com.exe.morphia3d.entity.DesignPipelineJob;
+import com.exe.morphia3d.entity.DesignConversationInput;
+import com.exe.morphia3d.entity.DesignConversationRevision;
+import com.exe.morphia3d.entity.DesignConversationState;
 import com.exe.morphia3d.entity.DesignProject;
 import com.exe.morphia3d.entity.DesignProjectInput;
 import com.exe.morphia3d.entity.DesignReferenceApproval;
@@ -31,6 +34,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 
 @Testcontainers(disabledWithoutDocker = true)
 class DesignPipelineMigrationPostgresTest {
@@ -53,11 +57,24 @@ class DesignPipelineMigrationPostgresTest {
         throughV14.validate();
         jdbc.execute("GRANT REFERENCES ON TABLE public.model_3d, public.media_asset, public.materials, public.users TO admin3d_owner");
 
-        Flyway flyway = flyway(dataSource, null);
-        int remainingMigrations = flyway.migrate().migrationsExecuted;
-        assertThat(14 + remainingMigrations).isEqualTo(21);
-        assertThat(remainingMigrations).isEqualTo(7);
+        Flyway throughV23 = flyway(dataSource, MigrationVersion.fromVersion("23"));
+        assertThat(throughV23.migrate().migrationsExecuted).isEqualTo(9);
+        assertDesignConstraintsAndLineage(jdbc);
+        Flyway throughV24 = flyway(dataSource, MigrationVersion.fromVersion("24"));
+        assertThat(throughV24.migrate().migrationsExecuted).isEqualTo(1);
+        String legacyJobsQuery = """
+                SELECT job_id,stage,status,idempotency_key,request_fingerprint,provider_task_ref,
+                       attempt_count,lease_until,next_attempt_at FROM design_pipeline_jobs
+                 WHERE idempotency_key NOT LIKE 'runtime-%' ORDER BY stage
+                """;
+        var legacyJobs = jdbc.queryForList(legacyJobsQuery);
+        var legacyReservations = jdbc.queryForList("SELECT * FROM design_usage_reservations");
+        Flyway flyway = flyway(dataSource, MigrationVersion.fromVersion("26"));
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(2);
         flyway.validate();
+        Flyway throughV29 = flyway(dataSource, MigrationVersion.fromVersion("29"));
+        assertThat(throughV29.migrate().migrationsExecuted).isEqualTo(3);
+        throughV29.validate();
         assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema='public'", String.class))
                 .contains("design_projects", "design_project_inputs", "design_reference_sets", "design_reference_set_versions",
                         "design_reference_image_versions", "design_reference_set_views", "design_model_versions",
@@ -71,9 +88,109 @@ class DesignPipelineMigrationPostgresTest {
 
         validateDesignEntityMappings();
         assertLegacyAiSchemaUnchanged(jdbc);
-        assertDesignConstraintsAndLineage(jdbc);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM design_pipeline_jobs j JOIN design_conversation_revisions r
+                  ON j.conversation_revision_id=r.revision_id AND j.project_id=r.project_id AND j.owner_user_id=r.owner_user_id
+                 WHERE r.revision_no=1
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM design_reference_set_versions v JOIN design_conversation_revisions r
+                  ON v.conversation_revision_id=r.revision_id AND v.project_id=r.project_id AND v.owner_user_id=r.owner_user_id
+                 WHERE r.revision_no=1
+                """, Integer.class)).isOne();
+        assertConstraintRejects(() -> jdbc.update("""
+                INSERT INTO design_reference_set_versions
+                    (reference_version_id,reference_set_id,project_id,owner_user_id,version_number,status,
+                     normalized_prompt,prompt_profile_version,conversation_revision_id)
+                SELECT gen_random_uuid(),v.reference_set_id,v.project_id,v.owner_user_id,2,'GENERATING','prompt','v1',r.revision_id
+                  FROM design_reference_set_versions v JOIN design_conversation_revisions r ON r.project_id <> v.project_id
+                """));
 
+        UUID modelJob = jdbc.queryForObject("SELECT job_id FROM design_pipeline_jobs WHERE stage='MODEL_MESH'", UUID.class);
+        UUID exactReference = jdbc.queryForObject("SELECT reference_version_id FROM design_model_versions", UUID.class);
+        UUID wrongRevision = jdbc.queryForObject("""
+                INSERT INTO design_conversation_revisions
+                    (revision_id,project_id,owner_user_id,revision_no,product_type,style_id,input_mode,
+                     normalized_prompt,prompt_profile_version,request_fingerprint)
+                SELECT gen_random_uuid(),project_id,owner_user_id,2,product_type,style_id,input_mode,
+                       'edited prompt',prompt_profile_version,request_fingerprint
+                  FROM design_conversation_revisions WHERE project_id=(SELECT project_id FROM design_pipeline_jobs WHERE job_id=?)
+                RETURNING revision_id
+                """, UUID.class, modelJob);
+        UUID wrongReferenceWithSameRevision = jdbc.queryForObject("""
+                INSERT INTO design_reference_set_versions
+                    (reference_version_id,reference_set_id,project_id,owner_user_id,version_number,status,
+                     normalized_prompt,prompt_profile_version,conversation_revision_id)
+                SELECT gen_random_uuid(),reference_set_id,project_id,owner_user_id,2,'APPROVED',
+                       normalized_prompt,prompt_profile_version,conversation_revision_id
+                  FROM design_reference_set_versions WHERE reference_version_id=?
+                RETURNING reference_version_id
+                """, UUID.class, exactReference);
+        assertSoftly(soft -> {
+            soft.assertThat(jdbc.queryForObject("SELECT reference_version_id FROM design_pipeline_jobs WHERE job_id=?",
+                    UUID.class, modelJob)).isEqualTo(exactReference);
+            soft.assertThatThrownBy(() -> jdbc.update("UPDATE design_pipeline_jobs SET conversation_revision_id=? WHERE job_id=?",
+                    wrongRevision, modelJob)).isInstanceOf(DataIntegrityViolationException.class)
+                    .hasMessageContaining("fk_design_job_reference_revision");
+            soft.assertThatThrownBy(() -> jdbc.update("UPDATE design_pipeline_jobs SET reference_version_id=? WHERE job_id=?",
+                    wrongReferenceWithSameRevision, modelJob)).isInstanceOf(DataIntegrityViolationException.class)
+                    .hasMessageContaining("fk_design_job_model_reference");
+        });
+        assertPipelineRelationshipsThroughRuntime(jdbc, modelJob, exactReference, wrongReferenceWithSameRevision, wrongRevision);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(jdbc.queryForList(legacyJobsQuery)).isEqualTo(legacyJobs);
+        assertThat(jdbc.queryForList("SELECT * FROM design_usage_reservations")).isEqualTo(legacyReservations);
+    }
+
+    private static void assertPipelineRelationshipsThroughRuntime(JdbcTemplate bootstrap, UUID modelJob,
+            UUID exactReference, UUID wrongReferenceWithSameRevision, UUID wrongRevision) {
+        bootstrap.execute("ALTER ROLE app_runtime LOGIN PASSWORD 'pipeline_runtime_test_only'");
+        var runtimeDataSource = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), "app_runtime", "pipeline_runtime_test_only");
+        JdbcTemplate runtime = new JdbcTemplate(runtimeDataSource);
+        assertThat(runtime.queryForObject("SELECT current_user", String.class)).isEqualTo("app_runtime");
+        assertThat(bootstrap.queryForObject("SELECT has_table_privilege('app_runtime','public.design_pipeline_jobs','UPDATE')",
+                Boolean.class)).isFalse();
+        assertThat(bootstrap.queryForObject("SELECT has_column_privilege('app_runtime','public.design_pipeline_jobs','conversation_revision_id','UPDATE')",
+                Boolean.class)).isFalse();
+        assertThat(bootstrap.queryForObject("SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls FROM pg_roles WHERE rolname='app_runtime'",
+                Boolean.class)).isFalse();
+
+        var fixture = bootstrap.queryForMap("""
+                SELECT j.project_id,j.owner_user_id,j.reference_version_id,v.conversation_revision_id
+                  FROM design_pipeline_jobs j
+                  JOIN design_reference_set_versions v ON v.reference_version_id=j.reference_version_id
+                 WHERE j.job_id=?
+                """, modelJob);
+        UUID projectId = (UUID) fixture.get("project_id");
+        Integer ownerId = (Integer) fixture.get("owner_user_id");
+        UUID revisionId = (UUID) fixture.get("conversation_revision_id");
+        UUID modelVersionId = bootstrap.queryForObject("SELECT model_version_id FROM design_pipeline_jobs WHERE job_id=?",
+                UUID.class, modelJob);
+        String insert = """
+                INSERT INTO design_pipeline_jobs
+                    (job_id,project_id,owner_user_id,stage,status,reference_version_id,conversation_revision_id,
+                     idempotency_key,request_fingerprint)
+                VALUES (?, ?, ?, 'REFERENCE_IMAGE', 'PENDING', ?, ?, ?, ?)
+                """;
+        UUID validJob = UUID.randomUUID();
+        runtime.update(insert, validJob, projectId, ownerId, exactReference, revisionId, "runtime-valid-" + validJob, FINGERPRINT);
+        assertThat(runtime.queryForObject("SELECT count(*) FROM design_pipeline_jobs WHERE job_id=?", Integer.class, validJob)).isOne();
+        assertThatThrownBy(() -> runtime.update(insert, UUID.randomUUID(), projectId, ownerId, exactReference, wrongRevision,
+                "runtime-wrong-revision", FINGERPRINT)).isInstanceOf(DataIntegrityViolationException.class);
+        String modelInsert = """
+                INSERT INTO design_pipeline_jobs
+                    (job_id,project_id,owner_user_id,stage,status,reference_version_id,model_version_id,
+                     conversation_revision_id,idempotency_key,request_fingerprint)
+                VALUES (?, ?, ?, 'MODEL_MESH', 'PENDING', ?, ?, ?, ?, ?)
+                """;
+        assertThatThrownBy(() -> runtime.update(modelInsert, UUID.randomUUID(), projectId, ownerId,
+                wrongReferenceWithSameRevision, modelVersionId, revisionId, "runtime-wrong-model-reference", FINGERPRINT))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> runtime.update(insert, UUID.randomUUID(), projectId, ownerId + 1, exactReference, revisionId,
+                "runtime-wrong-owner", FINGERPRINT)).isInstanceOf(DataIntegrityViolationException.class);
+        UUID anotherProject = bootstrap.queryForObject("SELECT project_id FROM design_projects WHERE project_id<>? LIMIT 1", UUID.class, projectId);
+        assertThatThrownBy(() -> runtime.update(insert, UUID.randomUUID(), anotherProject, ownerId, exactReference, revisionId,
+                "runtime-wrong-project", FINGERPRINT)).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     private static Flyway flyway(javax.sql.DataSource dataSource, MigrationVersion target) {
@@ -88,17 +205,22 @@ class DesignPipelineMigrationPostgresTest {
         jdbc.execute("CREATE ROLE admin3d_lock_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");
         jdbc.execute("CREATE ROLE admin3d_command_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");
         jdbc.execute("CREATE ROLE payos_trust_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");
+        jdbc.execute("CREATE ROLE ai_provider_control_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");
         jdbc.execute("CREATE ROLE app_runtime NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");
-        jdbc.execute("GRANT admin3d_owner, admin3d_lock_owner, admin3d_command_owner, payos_trust_owner TO "
+        jdbc.execute("GRANT admin3d_owner, admin3d_lock_owner, admin3d_command_owner, payos_trust_owner, ai_provider_control_owner TO "
                 + POSTGRES.getUsername() + " WITH INHERIT FALSE, SET TRUE");
         jdbc.execute("GRANT USAGE, CREATE ON SCHEMA public TO admin3d_owner, admin3d_lock_owner, admin3d_command_owner, payos_trust_owner");
     }
 
     private static void validateDesignEntityMappings() {
+        validateDesignEntityMappings(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+    }
+
+    static void validateDesignEntityMappings(String jdbcUrl, String username, String password) {
         StandardServiceRegistry registry = new StandardServiceRegistryBuilder()
-                .applySetting("hibernate.connection.url", POSTGRES.getJdbcUrl())
-                .applySetting("hibernate.connection.username", POSTGRES.getUsername())
-                .applySetting("hibernate.connection.password", POSTGRES.getPassword())
+                .applySetting("hibernate.connection.url", jdbcUrl)
+                .applySetting("hibernate.connection.username", username)
+                .applySetting("hibernate.connection.password", password)
                 .applySetting("hibernate.dialect", "org.hibernate.dialect.PostgreSQLDialect")
                 .applySetting("hibernate.hbm2ddl.auto", "validate")
                 .build();
@@ -106,6 +228,9 @@ class DesignPipelineMigrationPostgresTest {
             new MetadataSources(registry)
                     .addAnnotatedClass(DesignProject.class)
                     .addAnnotatedClass(DesignProjectInput.class)
+                    .addAnnotatedClass(DesignConversationState.class)
+                    .addAnnotatedClass(DesignConversationRevision.class)
+                    .addAnnotatedClass(DesignConversationInput.class)
                     .addAnnotatedClass(DesignReferenceSet.class)
                     .addAnnotatedClass(DesignReferenceSetVersion.class)
                     .addAnnotatedClass(DesignReferenceImageVersion.class)
@@ -189,7 +314,13 @@ class DesignPipelineMigrationPostgresTest {
         UUID referenceJobId = UUID.randomUUID();
         jdbc.update("INSERT INTO design_pipeline_jobs(job_id,project_id,owner_user_id,stage,status,reference_version_id,idempotency_key,request_fingerprint) VALUES (?,?,?,'REFERENCE_IMAGE','PENDING',?,'shared-job-key',?)",
                 referenceJobId, projectId, ownerId, refVersionId, FINGERPRINT);
-        jdbc.update("INSERT INTO design_pipeline_jobs(job_id,project_id,owner_user_id,stage,status,model_version_id,idempotency_key,request_fingerprint) VALUES (?,?,?,'MODEL_MESH','PROCESSING',?,'shared-job-key',?)",
+        jdbc.update("""
+                INSERT INTO design_pipeline_jobs
+                    (job_id,project_id,owner_user_id,stage,status,model_version_id,idempotency_key,request_fingerprint,
+                     provider_task_ref,attempt_count,lease_until,next_attempt_at)
+                VALUES (?,?,?,'MODEL_MESH','PROCESSING',?,'shared-job-key',?,'legacy-provider-task',2,
+                        '2025-01-01T00:01:00Z','2025-01-01T00:00:00Z')
+                """,
                 UUID.randomUUID(), projectId, ownerId, modelVersionId, FINGERPRINT);
         assertConstraintRejects(() -> jdbc.update("INSERT INTO design_pipeline_jobs(job_id,project_id,owner_user_id,stage,status,reference_version_id,idempotency_key,request_fingerprint) VALUES (?,?,?,'REFERENCE_IMAGE','INVALID',?,'invalid-job-status',?)",
                 UUID.randomUUID(), projectId, ownerId, refVersionId, FINGERPRINT));

@@ -115,6 +115,29 @@ public class DesignUsageReservationService {
         reservations.save(reservation);
     }
 
+    @Transactional
+    public void releaseUnsubmitted(UUID jobId) {
+        DesignUsageReservation reservation = reservations.findLockedByJobId(jobId)
+                .orElseThrow(() -> new DesignQuotaException("DESIGN_RESERVATION_NOT_FOUND"));
+        if (reservation.getStatus() == DesignUsageReservationStatus.RELEASED) return;
+        if (reservation.getStatus() != DesignUsageReservationStatus.RESERVED
+                || reservation.getProviderUsageReference() != null
+                || (reservation.getSettledUnits() != null && reservation.getSettledUnits() != 0)) {
+            throw new DesignQuotaException("DESIGN_RESERVATION_NOT_RELEASABLE");
+        }
+        DesignUsageBudgetWindow global = lockWindowById(reservation.getGlobalBudgetWindowId());
+        DesignUsageBudgetWindow owner = lockWindowById(reservation.getOwnerBudgetWindowId());
+        if (global.getReservedUnits() < reservation.getReservedUnits()
+                || owner.getReservedUnits() < reservation.getReservedUnits()) {
+            throw new DesignQuotaException("DESIGN_RESERVATION_INCONSISTENT");
+        }
+        global.setReservedUnits(global.getReservedUnits() - reservation.getReservedUnits());
+        owner.setReservedUnits(owner.getReservedUnits() - reservation.getReservedUnits());
+        windows.save(global); windows.save(owner);
+        reservation.setStatus(DesignUsageReservationStatus.RELEASED);
+        reservations.save(reservation);
+    }
+
     private DesignUsageBudgetWindow lockWindow(String scope, LocalDate day, long limit) {
         windows.insertWindowIfAbsent(UUID.randomUUID(), scope, day, limit);
         DesignUsageBudgetWindow window = windows.findByScopeKeyAndWindowDate(scope, day)

@@ -230,8 +230,7 @@ export function isValidHexColor(value) {
 export function validateGlbFile(file) {
   if (!file) return 'Chọn một tệp GLB.';
   if (typeof file.name !== 'string' || !/\.glb$/i.test(file.name)) return 'Tệp mô hình phải có phần mở rộng .glb.';
-  if (file.type === '') return 'Trình duyệt chưa xác định được loại tệp. Chọn lại tệp GLB được nhận diện là model/gltf-binary hoặc application/octet-stream.';
-  if (!GLB_MIME_TYPES.has(file.type)) return 'Loại MIME của tệp GLB phải là model/gltf-binary hoặc application/octet-stream.';
+  if (file.type !== '' && !GLB_MIME_TYPES.has(file.type)) return 'Loại MIME của tệp GLB phải là model/gltf-binary hoặc application/octet-stream.';
   if (!Number.isFinite(file.size) || file.size <= 0) return 'Tệp GLB không được rỗng.';
   if (file.size > MAX_GLB_BYTES) return 'Tệp GLB không được vượt quá 50 MiB.';
   return null;

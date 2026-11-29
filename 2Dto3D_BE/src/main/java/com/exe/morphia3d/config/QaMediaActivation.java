@@ -9,7 +9,7 @@ import java.util.Set;
 
 /** Validated, immutable selection for QA media isolation and provider construction. */
 public final class QaMediaActivation {
-    public enum Mode { NON_QA, QA_DISABLED, QA_LIVE }
+    public enum Mode { NON_QA, QA_DISABLED, QA_LIVE, PERSISTENT_TEST_DISABLED }
 
     private static final Set<String> SENTINELS = Set.of("qa-disabled", "disabled", "unset", "placeholder",
             "changeme", "change-me", "your-cloud-name", "example", "dummy", "test");
@@ -37,6 +37,19 @@ public final class QaMediaActivation {
                 .orElseGet(QaMediaActivationProperties::new);
         String[] active = environment.getActiveProfiles();
         boolean qa = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("qa"));
+        boolean persistentTest = environment.acceptsProfiles(
+                org.springframework.core.env.Profiles.of("persistent-test"));
+
+        if (persistentTest) {
+            String[] effective = active.length == 0 ? environment.getDefaultProfiles() : active;
+            if (effective.length != 1 || !Arrays.asList(effective).contains("persistent-test")) {
+                throw new IllegalStateException("Persistent TEST media requires the persistent-test profile to be active by itself");
+            }
+            if (hasQaMediaActivationSettings(properties, environment)) {
+                throw new IllegalStateException("QA media activation settings cannot be used outside the qa profile");
+            }
+            return new QaMediaActivation(Mode.PERSISTENT_TEST_DISABLED, null, null, null, null, 0);
+        }
 
         if (qa) {
             String[] effective = active.length == 0 ? environment.getDefaultProfiles() : active;
@@ -58,19 +71,28 @@ public final class QaMediaActivation {
                     proxyHost == null ? 0 : properties.getProxyPort());
         }
 
-        if (properties.isLiveEnabled() || properties.isLiveApproved()
+        if (hasQaMediaActivationSettings(properties, environment)) {
+            throw new IllegalStateException("QA media activation settings cannot be used outside the qa profile");
+        }
+        return new QaMediaActivation(Mode.NON_QA, null, null, null, null, 0);
+    }
+
+    private static boolean hasQaMediaActivationSettings(QaMediaActivationProperties properties,
+                                                        Environment environment) {
+        return properties.isLiveEnabled() || properties.isLiveApproved()
                 || nonBlank(properties.getApiKey()) || nonBlank(properties.getApiSecret())
-                || nonBlank(properties.getCloudName())
-                || nonBlank(properties.getProxyHost()) || properties.getProxyPort() != 0
-                || nonBlank(environment.getProperty("QA_MEDIA_LIVE_APPROVED"))
+                || nonBlank(properties.getCloudName()) || nonBlank(properties.getProxyHost())
+                || properties.getProxyPort() != 0
+                || configuredApproval(environment.getProperty("QA_MEDIA_LIVE_APPROVED"))
                 || nonBlank(environment.getProperty("QA_CLOUDINARY_CLOUD_NAME"))
                 || nonBlank(environment.getProperty("QA_CLOUDINARY_API_KEY"))
                 || nonBlank(environment.getProperty("QA_CLOUDINARY_API_SECRET"))
                 || nonBlank(environment.getProperty("QA_CLOUDINARY_PROXY_HOST"))
-                || nonBlank(environment.getProperty("QA_CLOUDINARY_PROXY_PORT"))) {
-            throw new IllegalStateException("QA media activation settings cannot be used outside the qa profile");
-        }
-        return new QaMediaActivation(Mode.NON_QA, null, null, null, null, 0);
+                || nonBlank(environment.getProperty("QA_CLOUDINARY_PROXY_PORT"));
+    }
+
+    private static boolean configuredApproval(String value) {
+        return nonBlank(value) && !"false".equalsIgnoreCase(value.trim());
     }
 
     private static String validateProxy(String host, int port) {

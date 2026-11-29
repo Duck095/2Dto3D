@@ -6,10 +6,11 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.DynamicUpdate;
 import java.time.Instant;
 import java.util.UUID;
 
-@Getter @Setter @Entity @Table(name = "design_usage_reservations") @NoArgsConstructor
+@Getter @Setter @Entity @Table(name = "design_usage_reservations") @NoArgsConstructor @DynamicUpdate
 public class DesignUsageReservation {
     @Id @Column(name = "reservation_id", nullable = false, updatable = false) private UUID id;
     @Column(name = "job_id", nullable = false, updatable = false, unique = true) private UUID jobId;

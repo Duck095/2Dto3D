@@ -1,0 +1,142 @@
+{
+  "history": {
+    "content": [
+      {
+        "projectId": "4149c998-6112-4907-9bfe-a422abd849ef",
+        "productType": "figure",
+        "keychainVariant": null,
+        "styleId": "chibi-collectible",
+        "inputMode": "image",
+        "originalIdea": null,
+        "status": "COMPLETED",
+        "createdAt": "2026-11-29T00:00:00Z",
+        "updatedAt": "2026-11-29T00:00:00Z",
+        "latestReferenceVersionId": "f0000000-0000-4000-8000-000000000001",
+        "latestModelVersionId": "f0000000-0000-4000-8000-000000000002",
+        "workingRevision": 1,
+        "savedRevision": 1,
+        "activeWork": false
+      }
+    ],
+    "page": 0,
+    "size": 20,
+    "totalElements": 1,
+    "totalPages": 1,
+    "first": true,
+    "last": true
+  },
+  "projectDetail": {
+    "projectId": "f0000000-0000-4000-8000-000000000010",
+    "productType": "figure",
+    "keychainVariant": null,
+    "styleId": "chibi-collectible",
+    "inputMode": "text",
+    "originalIdea": "A legacy fox design",
+    "normalizedPrompt": "A legacy fox design",
+    "promptProfileVersion": "v1",
+    "status": "COMPLETED",
+    "createdAt": "2026-11-29T00:00:00Z",
+    "inputs": [],
+    "workingRevision": null,
+    "savedRevision": null,
+    "revision": 2,
+    "historyVisible": true,
+    "activeWork": false
+  },
+  "pipeline": {
+    "projectId": "4149c998-6112-4907-9bfe-a422abd849ef",
+    "projectStatus": "COMPLETED",
+    "referenceVersions": [
+      {
+        "versionId": "f0000000-0000-4000-8000-000000000001",
+        "versionNumber": 1,
+        "status": "APPROVED",
+        "availableViews": ["front", "left", "right", "back"],
+        "parentVersionId": null,
+        "createdAt": "2026-11-29T00:00:00Z",
+        "conversationRevisionId": null
+      }
+    ],
+    "modelVersions": [
+      {
+        "modelVersionId": "f0000000-0000-4000-8000-000000000002",
+        "versionNumber": 1,
+        "referenceVersionId": "f0000000-0000-4000-8000-000000000001",
+        "status": "APPROVED",
+        "supersedesModelVersionId": null,
+        "artifactAvailable": true,
+        "createdAt": "2026-11-29T00:00:00Z",
+        "printability": {
+          "state": "UNAVAILABLE",
+          "report": null,
+          "artifactSha256": null,
+          "providerTaskReference": null,
+          "safeErrorCode": null
+        },
+        "splitEligible": false,
+        "splitIneligibleReason": "SOURCE_MODEL_UNAVAILABLE",
+        "operationType": "MODEL_MESH",
+        "splitPartCount": null
+      }
+    ],
+    "jobs": [
+      {
+        "jobId": "f0000000-0000-4000-8000-000000000003",
+        "stage": "MODEL_MESH",
+        "status": "COMPLETED",
+        "safeErrorCode": null,
+        "attemptCount": 1,
+        "createdAt": "2026-11-29T00:00:00Z",
+        "updatedAt": "2026-11-29T00:00:00Z",
+        "conversationRevisionId": null
+      }
+    ],
+    "referenceProviderAvailable": false,
+    "modelProviderAvailable": false,
+    "inputMode": "image",
+    "operations": [
+      {
+        "operationId": "f0000000-0000-4000-8000-000000000003",
+        "operationType": "MODEL_MESH",
+        "sourceModelVersionId": null,
+        "outputModelVersionId": "f0000000-0000-4000-8000-000000000002",
+        "status": "COMPLETED",
+        "providerTaskReference": null,
+        "safeErrorCode": null,
+        "creditsReserved": 0,
+        "creditsConsumed": null,
+        "reservationStatus": "SETTLED",
+        "createdAt": "2026-11-29T00:00:00Z",
+        "updatedAt": "2026-11-29T00:00:00Z"
+      }
+    ],
+    "finalDesign": null
+  },
+  "timeline": {
+    "projectId": "4149c998-6112-4907-9bfe-a422abd849ef",
+    "events": [
+      {
+        "eventId": "f0000000-0000-4000-8000-000000000004",
+        "eventType": "PROJECT_STATUS",
+        "recordType": "PROJECT_STATUS_SNAPSHOT",
+        "occurredAt": "2026-11-29T00:00:00Z",
+        "versionId": null,
+        "status": "COMPLETED",
+        "decision": null,
+        "feedback": null,
+        "parentId": null,
+        "supersedesId": null,
+        "viewSlot": null,
+        "imageVersionId": null,
+        "artifactUrl": null,
+        "mimeType": null,
+        "byteSize": null,
+        "sha256": null,
+        "stage": null,
+        "attemptCount": null,
+        "safeErrorCode": null,
+        "referenceViews": []
+      }
+    ]
+  }
+}

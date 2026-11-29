@@ -28,11 +28,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 /** Checks runtime access from the same migrations used by a fresh application database. */
 @Testcontainers(disabledWithoutDocker = true)
 @ActiveProfiles("test")
-@SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
+@SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.open-in-view=true"})
 class AppRuntimePrivilegeMigrationPostgresTest {
     private static final String MIGRATOR_PASSWORD = "runtime_migrator_test_only";
     private static final String RUNTIME_PASSWORD = "runtime_app_test_only";
@@ -119,6 +120,50 @@ class AppRuntimePrivilegeMigrationPostgresTest {
                    AND NOT pg_has_role('app_runtime', 'admin3d_lock_owner', 'MEMBER')
                    AND NOT pg_has_role('app_runtime', 'payos_trust_owner', 'MEMBER')
                 """, Boolean.class)).isTrue();
+        assertThat(bootstrap.queryForObject("SELECT NOT has_table_privilege('app_runtime', 'public.users', 'INSERT')", Boolean.class)).isTrue();
+        assertThat(bootstrap.queryForObject("SELECT has_column_privilege('app_runtime', 'public.users', 'email', 'INSERT')", Boolean.class)).isTrue();
+        assertThat(bootstrap.queryForObject("""
+                SELECT NOT has_column_privilege('app_runtime', 'public.users', 'role', 'INSERT')
+                   AND NOT has_column_privilege('app_runtime', 'public.users', 'status', 'INSERT')
+                   AND NOT has_column_privilege('app_runtime', 'public.users', 'role', 'UPDATE')
+                   AND NOT has_column_privilege('app_runtime', 'public.users', 'status', 'UPDATE')
+                """, Boolean.class)).isTrue();
+        assertThat(bootstrap.queryForObject(
+                "SELECT NOT has_sequence_privilege('app_runtime', 'public.users_user_id_seq', 'USAGE')", Boolean.class)).isTrue();
+    }
+
+    @Test
+    void runtimeCanReadOrdersAndItemsWithoutMutationPrivileges() {
+        assertPrivilege("public.orders", "SELECT", true);
+        assertPrivilege("public.order_items", "SELECT", true);
+        assertPrivilege("public.orders", "INSERT", false);
+        assertPrivilege("public.orders", "UPDATE", false);
+        assertPrivilege("public.orders", "DELETE", false);
+        assertPrivilege("public.order_items", "INSERT", false);
+        assertPrivilege("public.order_items", "UPDATE", false);
+        assertPrivilege("public.order_items", "DELETE", false);
+    }
+
+    @Test
+    void runtimeRegistrationUsesDatabaseDefaultsAndRejectsPrivilegeFields() throws Exception {
+        String registration = "{\"name\":\"Disposable User\",\"email\":\"registration-runtime@example.invalid\","
+                + "\"password\":\"secret1\",\"role\":\"ADMIN\",\"status\":\"UNACTIVE\"}";
+        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(registration))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("USER"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"registration-runtime@example.invalid\",\"password\":\"secret1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty());
+
+        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(registration))
+                .andExpect(status().isConflict());
+
+        assertThat(bootstrap.queryForObject("SELECT count(*) FROM public.users "
+                + "WHERE email='registration-runtime@example.invalid' AND role='USER' AND status='ACTIVE'", Integer.class))
+                .isEqualTo(1);
     }
 
     @Test

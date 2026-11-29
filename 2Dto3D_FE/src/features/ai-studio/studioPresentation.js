@@ -59,7 +59,6 @@ export function isStudioGenerateActionDisabled({
 } = {}) {
     if (isGenerating) return true;
     if (activeJobId) return false;
-    if (inputMode === 'multi') return true;
     return !inputReady && !requestIndeterminate;
 }
 
@@ -95,6 +94,8 @@ export function getStudioWorkflowSteps({
     const jobs = Array.isArray(pipeline?.jobs) ? pipeline.jobs : [];
     const latestReference = references.at(-1);
     const latestModel = models.at(-1);
+    const latestReferenceJob = [...jobs].reverse().find((job) => job.stage === 'REFERENCE_IMAGE');
+    const latestModelJob = [...jobs].reverse().find((job) => job.stage === 'MODEL_MESH');
     const failedJob = [...jobs].reverse().find((job) => job.status === 'FAILED');
     const projectStatus = pipeline?.projectStatus;
     const hasRecognizedProjectStatus = knownProjectStatuses.has(projectStatus);
@@ -103,6 +104,7 @@ export function getStudioWorkflowSteps({
     const unavailable = (detail) => ({ status: 'unavailable', detail });
     const confirmed = (detail) => ({ status: 'confirmed', detail });
     const processing = (detail) => ({ status: 'processing', detail });
+    const queued = (detail) => ({ status: 'queued', detail });
     const waiting = (detail) => ({ status: 'waiting-user', detail });
     const failed = (detail) => ({ status: 'failed', detail });
 
@@ -144,8 +146,13 @@ export function getStudioWorkflowSteps({
         const failedModelJob = failedJob?.stage === 'MODEL_MESH';
         const referenceStatus = latestReference?.status;
         const modelStatus = latestModel?.status;
-        if (['REFERENCES_QUEUED', 'REFERENCES_GENERATING'].includes(projectStatus)
-            || referenceStatus === 'GENERATING') {
+        if (latestReferenceJob?.status === 'PROCESSING') {
+            referencesStep = processing('Backend đang tạo ảnh tham chiếu.');
+        } else if (latestReferenceJob?.status === 'PENDING' || projectStatus === 'REFERENCES_QUEUED') {
+            referencesStep = queued(pipeline.referenceProviderAvailable === false
+                ? 'Đang chờ; GPT Image đang tắt hoặc chưa xác minh được trạng thái provider.'
+                : 'Yêu cầu đã vào hàng đợi; đang chờ worker xử lý.');
+        } else if (projectStatus === 'REFERENCES_GENERATING' || referenceStatus === 'GENERATING') {
             referencesStep = processing('Backend đang tạo ảnh tham chiếu.');
         } else if (referenceStatus === 'FAILED' || projectStatus === 'FAILED' && failedReferenceJob) {
             referencesStep = failed('Backend báo tạo ảnh tham chiếu thất bại.');
@@ -153,6 +160,8 @@ export function getStudioWorkflowSteps({
             referencesStep = confirmed('Backend đã ghi nhận ảnh tham chiếu.');
         } else if (referenceStatus && !['GENERATING', 'FAILED'].includes(referenceStatus)) {
             referencesStep = unavailable('Trạng thái ảnh tham chiếu chưa nhận diện.');
+        } else if (pipeline.referenceProviderAvailable === false) {
+            referencesStep = unavailable('GPT Image đang tắt hoặc trạng thái provider chưa xác minh được; hiện chưa thể tạo ảnh tham chiếu.');
         }
 
         if (referenceStatus === 'READY_FOR_REVIEW' && projectStatus === 'REFERENCES_REVIEW') {
@@ -167,7 +176,13 @@ export function getStudioWorkflowSteps({
             referenceApprovalStep = unavailable('Trạng thái duyệt ảnh chưa nhận diện.');
         }
 
-        if (['MODEL_QUEUED', 'MODEL_GENERATING'].includes(projectStatus) || modelStatus === 'GENERATING') {
+        if (latestModelJob?.status === 'PROCESSING') {
+            modelStep = processing('Backend đang tạo model 3D.');
+        } else if (latestModelJob?.status === 'PENDING' || projectStatus === 'MODEL_QUEUED') {
+            modelStep = queued(pipeline.modelProviderAvailable === false
+                ? 'Đang chờ; Meshy đang tắt hoặc chưa xác minh được trạng thái provider.'
+                : 'Yêu cầu đã vào hàng đợi; đang chờ worker xử lý.');
+        } else if (projectStatus === 'MODEL_GENERATING' || modelStatus === 'GENERATING') {
             modelStep = processing('Backend đang tạo model 3D.');
         } else if (modelStatus === 'FAILED' || projectStatus === 'FAILED' && failedModelJob) {
             modelStep = failed('Backend báo tạo model thất bại.');
@@ -175,6 +190,8 @@ export function getStudioWorkflowSteps({
             modelStep = confirmed('Backend đã ghi nhận phiên bản model.');
         } else if (modelStatus && !['GENERATING', 'FAILED'].includes(modelStatus)) {
             modelStep = unavailable('Trạng thái model chưa nhận diện.');
+        } else if (pipeline.modelProviderAvailable === false) {
+            modelStep = unavailable('Meshy đang tắt hoặc trạng thái provider chưa xác minh được; hiện chưa thể tạo model.');
         }
 
         if (modelStatus === 'READY_FOR_REVIEW' && projectStatus === 'MODEL_REVIEW') {

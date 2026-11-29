@@ -32,6 +32,7 @@ const AdminTasksPage = lazy(() => import('../pages/admin/AdminTasksPage.jsx'));
 const AdminAcceptancePage = lazy(() => import('../pages/admin/AdminAcceptancePage.jsx'));
 const AdminProductsPage = lazy(() => import('../pages/admin/AdminProductsPage.jsx'));
 const AdminMaterialsPage = lazy(() => import('../pages/admin/AdminMaterialsPage.jsx'));
+const AdminAiStudioPage = lazy(() => import('../pages/admin/AdminAiStudioPage.jsx'));
 const EmployeeWorkspacePage = lazy(() => import('../pages/employee/EmployeeWorkspacePage.jsx'));
 const EmployeeTaskPage = lazy(() => import('../pages/employee/EmployeeTaskPage.jsx'));
 const AIStudioPage = lazy(() => import('../pages/AIStudioPage.jsx'));
@@ -83,6 +84,7 @@ export const router = createBrowserRouter([
       { path: 'acceptance', element: <LazyPage><AdminAcceptancePage /></LazyPage> },
       { path: 'products', element: <LazyPage><AdminProductsPage /></LazyPage> },
       { path: 'materials', element: <LazyPage><AdminMaterialsPage /></LazyPage> },
+      { path: 'ai', element: <LazyPage><AdminAiStudioPage /></LazyPage> },
     ],
   },
   {

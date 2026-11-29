@@ -87,6 +87,8 @@ class AdminProductPrintAssetPostgresTest {
         bootstrap = new JdbcTemplate(new DriverManagerDataSource(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
         provisionRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, POSTGRES.getUsername());
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations("classpath:db/migration").target(MigrationVersion.fromVersion("14")).load().migrate();
         bootstrap.execute("GRANT REFERENCES ON TABLE public.model_3d, public.media_asset, public.materials, public.users TO admin3d_owner");
@@ -285,7 +287,8 @@ class AdminProductPrintAssetPostgresTest {
             if (failUpload.getAndSet(false)) throw new MediaStorageException(MediaStorageException.Reason.PROVIDER_UNAVAILABLE);
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud", "fake-asset-" + intent.mediaAssetId(),
                     intent.publicId(), intent.mediaKind(), intent.resourceType(), intent.deliveryType(), media.format(),
-                    media.byteCount(), 1L, "https://res.cloudinary.com/test-cloud/raw/authenticated/v1/" + intent.publicId());
+                    media.byteCount(), 1L, "https://res.cloudinary.com/test-cloud/raw/authenticated/s--testSignature--/v1/"
+                    + intent.publicId());
         }
 
         @Override

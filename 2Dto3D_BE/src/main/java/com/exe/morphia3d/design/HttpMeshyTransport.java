@@ -17,26 +17,36 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /** Meshy asynchronous Multi-Image transport. Submission POSTs are never retried. */
 public final class HttpMeshyTransport implements MeshyTransport {
-    private static final Pattern TASK_ID = Pattern.compile("[A-Za-z0-9_-]{1,100}");
     private static final Set<String> IMAGE_MIMES = Set.of("image/png", "image/jpeg", "image/webp");
     private static final Set<String> REQUIRED_SLOTS = Set.of("front", "right", "back", "left");
     private static final String ASSET_HOST = "assets.meshy.ai";
     private final RestClient client;
     private final DesignProviderProperties.Meshy settings;
     private final ObjectMapper json;
+    private final java.util.function.BooleanSupplier dispatchAllowed;
 
     public HttpMeshyTransport(RestClient client, DesignProviderProperties.Meshy settings) {
-        this(client, settings, new ObjectMapper());
+        this(client, settings, new ObjectMapper(), () -> true);
     }
 
     HttpMeshyTransport(RestClient client, DesignProviderProperties.Meshy settings, ObjectMapper json) {
+        this(client, settings, json, () -> true);
+    }
+
+    HttpMeshyTransport(RestClient client, DesignProviderProperties.Meshy settings,
+            java.util.function.BooleanSupplier dispatchAllowed) {
+        this(client, settings, new ObjectMapper(), dispatchAllowed);
+    }
+
+    HttpMeshyTransport(RestClient client, DesignProviderProperties.Meshy settings, ObjectMapper json,
+            java.util.function.BooleanSupplier dispatchAllowed) {
         this.client = java.util.Objects.requireNonNull(client);
         this.settings = java.util.Objects.requireNonNull(settings);
         this.json = java.util.Objects.requireNonNull(json);
+        this.dispatchAllowed = java.util.Objects.requireNonNull(dispatchAllowed);
         if (!settings.isEnabled() || settings.getApiKey() == null || settings.getApiKey().isBlank()) {
             throw new IllegalStateException("MESHY_TRANSPORT_NOT_CONFIGURED");
         }
@@ -45,13 +55,14 @@ public final class HttpMeshyTransport implements MeshyTransport {
     @Override
     public String submit(MeshyModelProvider.ModelRequest request) {
         Map<String, Object> body = prepareRequest(request);
+        requireDispatchAllowed();
         try {
             JsonNode response = client.post().uri("/openapi/v1/multi-image-to-3d")
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + settings.getApiKey())
                     .contentType(MediaType.APPLICATION_JSON).body(body)
                     .exchange((req, res) -> readJson(res, settings.getMaxDownloadBytes(), false));
             String taskId = response.path("result").asText(null);
-            if (taskId == null || !TASK_ID.matcher(taskId).matches()) {
+            if (!isValidTaskReference(taskId)) {
                 throw unknown("MESHY_SUBMIT_RESPONSE_INVALID");
             }
             return taskId;
@@ -64,6 +75,7 @@ public final class HttpMeshyTransport implements MeshyTransport {
 
     @Override
     public MeshyModelProvider.TaskStatus status(String providerTaskReference) {
+        requireDispatchAllowed();
         JsonNode task = readTask(providerTaskReference);
         return switch (task.path("status").asText("").toUpperCase(java.util.Locale.ROOT)) {
             case "PENDING" -> MeshyModelProvider.TaskStatus.PENDING;
@@ -76,12 +88,14 @@ public final class HttpMeshyTransport implements MeshyTransport {
 
     @Override
     public MeshyModelProvider.GeneratedModel result(String providerTaskReference) {
+        requireDispatchAllowed();
         JsonNode task = readTask(providerTaskReference);
         if (!"SUCCEEDED".equalsIgnoreCase(task.path("status").asText())) {
             throw unknown("MESHY_RESULT_NOT_READY");
         }
         String resultUrl = task.path("model_urls").path("glb").asText(null);
         URI uri = parseAssetUri(resultUrl);
+        requireDispatchAllowed();
         try {
             byte[] bytes = client.get().uri(uri).exchange((req, res) -> {
                 if (!res.getStatusCode().is2xxSuccessful()) throw readRetry("MESHY_DOWNLOAD_READ_RETRY");
@@ -90,7 +104,13 @@ public final class HttpMeshyTransport implements MeshyTransport {
                 return readBounded(res.getBody(), settings.getMaxDownloadBytes(), "MESHY_DOWNLOAD_READ_RETRY");
             });
             if (bytes.length == 0) throw unknown("MESHY_RESULT_EMPTY");
-            return new MeshyModelProvider.GeneratedModel("model/gltf-binary", bytes, null);
+            String model = task.path("ai_model").asText(null);
+            if (model == null || model.isBlank()) model = task.path("model").asText(null);
+            java.time.Instant created = null;
+            try { created = java.time.Instant.parse(task.path("created_at").asText()); } catch (Exception ignored) { }
+            long faces = GlbFaceCounter.count(bytes) == null ? -1 : GlbFaceCounter.count(bytes);
+            return new MeshyModelProvider.GeneratedModel("model/gltf-binary", bytes, consumedCredits(task),
+                    model, created, faces < 0 ? null : faces);
         } catch (DesignProviderReadRetryException | DesignProviderCallException safe) {
             throw safe;
         } catch (Exception failure) {
@@ -99,7 +119,8 @@ public final class HttpMeshyTransport implements MeshyTransport {
     }
 
     private JsonNode readTask(String taskId) {
-        if (taskId == null || !TASK_ID.matcher(taskId).matches()) throw unknown("MESHY_TASK_REFERENCE_INVALID");
+        requireDispatchAllowed();
+        if (!isValidTaskReference(taskId)) throw unknown("MESHY_TASK_REFERENCE_INVALID");
         try {
             return client.get().uri("/openapi/v1/multi-image-to-3d/{taskId}", taskId)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + settings.getApiKey())
@@ -150,9 +171,16 @@ public final class HttpMeshyTransport implements MeshyTransport {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("image_urls", List.copyOf(urls));
         body.put("ai_model", settings.getModel());
+        body.put("geometry_resolution", "standard");
+        body.put("should_remesh", false);
         body.put("target_formats", List.of("glb"));
         if ("meshy-6".equals(settings.getModel()) || "meshy-6-lite".equals(settings.getModel())) {
             body.put("should_texture", false);
+        } else {
+            body.put("should_texture", true);
+            body.put("texture_model", "meshy-7");
+            body.put("texture_resolution", "2k");
+            body.put("texture_image_urls", List.copyOf(urls));
         }
         return body;
     }
@@ -184,8 +212,32 @@ public final class HttpMeshyTransport implements MeshyTransport {
         catch (IOException failure) { throw readRetry(readError); }
     }
 
+    private static Long consumedCredits(JsonNode task) {
+        JsonNode value = task.path("consumed_credits");
+        if (!value.isIntegralNumber() || !value.canConvertToLong()) return null;
+        long credits = value.asLong();
+        return credits >= 0 ? credits : null;
+    }
+
+    private static boolean isValidTaskReference(String taskReference) {
+        return taskReference != null && !taskReference.isBlank() && taskReference.length() <= 256
+                && !".".equals(taskReference) && !"..".equals(taskReference)
+                && taskReference.chars().noneMatch(character -> Character.isISOControl(character)
+                        || Character.isWhitespace(character) || character == '/' || character == '\\'
+                        || character == '?' || character == '#');
+    }
+
     private static DesignProviderCallException notDispatched(String code) {
         return new DesignProviderCallException(code, DesignProviderCallException.DispatchState.NOT_DISPATCHED);
+    }
+
+    private void requireDispatchAllowed() {
+        try {
+            if (dispatchAllowed.getAsBoolean()) return;
+        } catch (RuntimeException unavailableState) {
+            // The provider gate is fail-closed.
+        }
+        throw new ProviderDispatchPausedException("MESHY_DISPATCH_STOPPED");
     }
     private static DesignProviderCallException unknown(String code) {
         return new DesignProviderCallException(code, DesignProviderCallException.DispatchState.OUTCOME_UNKNOWN);

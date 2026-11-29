@@ -33,6 +33,9 @@ public interface Model3dRepository extends JpaRepository<Model3d, Integer>, JpaS
     @EntityGraph(attributePaths = "mediaAsset")
     Optional<Model3d> findByIdAndSourceTypeAndStatus(Integer id, ModelType sourceType, ModelStatus status);
 
+    @EntityGraph(attributePaths = "mediaAsset")
+    Optional<Model3d> findByIdAndSourceType(Integer id, ModelType sourceType);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select model from Model3d model where model.id = :id")
     Optional<Model3d> findByIdForPublication(@Param("id") Integer id);

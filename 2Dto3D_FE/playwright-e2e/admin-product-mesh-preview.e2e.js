@@ -64,10 +64,12 @@ test('newly uploaded GLB previews inside Canvas, highlights only with current pr
   let structure = makeStructure();
   let configuration = null;
   let createCalls = 0;
+  let privatePreviewCalls = 0;
+  const token = testToken();
   await page.addInitScript(({ token }) => {
     localStorage.setItem('morphia_access_token', token);
     localStorage.setItem('morphia_user', JSON.stringify({ token, id: 717, name: 'TEST_ONLY admin', contexts: ['CUSTOMER', 'ADMIN'] }));
-  }, { token: testToken() });
+  }, { token });
   page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.route('**/api/v1/me', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ contexts: ['CUSTOMER', 'ADMIN'] }) }));
@@ -85,6 +87,13 @@ test('newly uploaded GLB previews inside Canvas, highlights only with current pr
     }) });
   });
   await page.route('**/api/admin/products/17', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(product) }));
+  await page.route('**/api/admin/products/17/model-preview', route => {
+    privatePreviewCalls += 1;
+    expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
+    if (product?.filePath3d !== filePath3d) return route.fulfill({ status: 404, body: 'model not found' });
+    return route.fulfill({ status: 200, contentType: 'model/gltf-binary', body: fixture,
+      headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
+  });
   await page.route('**/api/admin/products/17/mesh-structure', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(structure) }));
   await page.route('**/api/admin/products/17/mesh-configurations', route => {
     configuration ||= { productId: 17, mediaAssetId: structure.mediaAssetId, structureSnapshotId: structure.structureSnapshotId,
@@ -147,6 +156,11 @@ test('newly uploaded GLB previews inside Canvas, highlights only with current pr
   await expect(page.getByText(/không ánh xạ duy nhất/i)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Chọn trong preview' })).toHaveCount(0);
 
+  await page.getByRole('button', { name: 'Đóng', exact: true }).click();
+  structure = makeStructure();
+  await page.locator('tr').filter({ hasText: 'TEST_ONLY mesh preview' }).getByRole('button', { name: 'Chỉnh sửa' }).click();
+  await expect(page.getByRole('button', { name: 'Chọn trong preview' })).toHaveCount(2);
+
   // A dirty draft triggers the browser's real beforeunload confirmation. Accept the
   // browser dialog to complete the navigation, then verify local GLB state is gone.
   await page.locator('.admin-mesh-config__row select').first().selectOption('8');
@@ -164,8 +178,10 @@ test('newly uploaded GLB previews inside Canvas, highlights only with current pr
   await dialog.accept();
   await navigation;
   await page.locator('tr').filter({ hasText: 'TEST_ONLY mesh preview' }).getByRole('button', { name: 'Chỉnh sửa' }).click();
-  await expect(page.locator('.admin-mesh-config__preview canvas')).toHaveCount(0);
-  await expect(page.getByText(/không có endpoint media công khai an toàn/i)).toBeVisible();
-  expect(consoleErrors).toEqual([]);
+  await expect(page.locator('.admin-mesh-config__preview canvas')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('button', { name: 'Chọn trong preview' })).toHaveCount(2);
+  expect(privatePreviewCalls).toBeGreaterThan(1);
+  expect(consoleErrors).toHaveLength(1);
+  expect(consoleErrors[0]).toMatch(/404/);
   expect(pageErrors).toEqual([]);
 });

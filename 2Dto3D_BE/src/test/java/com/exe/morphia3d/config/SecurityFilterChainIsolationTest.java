@@ -11,6 +11,8 @@ import com.exe.morphia3d.design.DesignPipelineStatusService;
 import com.exe.morphia3d.design.DesignProjectException;
 import com.exe.morphia3d.design.DesignProjectService;
 import com.exe.morphia3d.design.DesignProjectTimelineService;
+import com.exe.morphia3d.design.DesignProviderProperties;
+import com.exe.morphia3d.design.ProviderDispatchGate;
 import com.exe.morphia3d.design.DesignQuotaException;
 import com.exe.morphia3d.design.ProviderUnavailableException;
 import com.exe.morphia3d.entity.DesignProject;
@@ -57,6 +59,7 @@ import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 
@@ -149,6 +152,22 @@ class SecurityFilterChainIsolationTest {
                                 .andExpect(status().isForbidden());
                         mvc.perform(multipart("/api/admin/products").file(file).with(user("admin").roles("ADMIN")))
                                 .andExpect(status().isOk());
+                        mvc.perform(get("/api/admin/products/27/model-preview"))
+                                .andExpect(status().isUnauthorized());
+                        mvc.perform(get("/api/admin/products/27/model-preview").with(user("buyer").roles("USER")))
+                                .andExpect(status().isForbidden());
+                        mvc.perform(get("/api/admin/products/27/model-preview").with(user("admin").roles("ADMIN")))
+                                .andExpect(status().isOk());
+                        mvc.perform(get("/api/products/27/model3d"))
+                                .andExpect(status().isOk());
+                        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                        .options("/api/products/27/model3d")
+                                        .header("Origin", "http://localhost:5173")
+                                        .header("Access-Control-Request-Method", "GET")
+                                        .header("Access-Control-Request-Headers", "authorization,range"))
+                                .andExpect(status().isOk())
+                                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                                        .header().string("Access-Control-Allow-Headers", org.hamcrest.Matchers.containsString("range")));
                         mvc.perform(multipart("/api/designer-models").file(file).with(user("admin").roles("ADMIN")))
                                 .andExpect(status().isServiceUnavailable());
                         mvc.perform(multipart("/api/future-upload").file(file).with(user("admin").roles("ADMIN")))
@@ -187,6 +206,7 @@ class SecurityFilterChainIsolationTest {
                                 .content("{\"orderId\":7,\"method\":\"MOMO\"}"))
                         .andExpect(paymentDisabledResponse());
                 mvc.perform(get("/api/admin/products")).andExpect(status().isUnauthorized());
+                mvc.perform(get("/api/admin/ai-studio/providers")).andExpect(status().isUnauthorized());
                 mvc.perform(get("/api/admin/staff")).andExpect(status().isUnauthorized());
                 mvc.perform(get("/api/admin/tasks")).andExpect(status().isUnauthorized());
                 mvc.perform(get("/api/v1/me/tasks")).andExpect(status().isUnauthorized());
@@ -225,6 +245,18 @@ class SecurityFilterChainIsolationTest {
                         mvc.perform(get("/api/admin/products").with(user("buyer").roles("USER")))
                                 .andExpect(status().isForbidden());
                         mvc.perform(get("/api/admin/products").with(user("admin").roles("ADMIN")))
+                                .andExpect(status().isOk());
+                        mvc.perform(get("/api/admin/ai-studio/providers").with(user("buyer").roles("USER")))
+                                .andExpect(status().isForbidden());
+                        mvc.perform(get("/api/admin/ai-studio/providers").with(user("admin").roles("ADMIN")))
+                                .andExpect(status().isOk());
+                        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                        .put("/api/admin/ai-studio/providers/GPT_IMAGE")
+                                        .with(user("buyer").roles("USER")))
+                                .andExpect(status().isForbidden());
+                        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                        .put("/api/admin/ai-studio/providers/GPT_IMAGE")
+                                        .with(user("admin").roles("ADMIN")))
                                 .andExpect(status().isOk());
                         mvc.perform(get("/api/admin/staff").with(user("buyer").roles("USER")))
                                 .andExpect(status().isForbidden());
@@ -340,15 +372,15 @@ class SecurityFilterChainIsolationTest {
                         .andExpect(jsonPath("$.code").value("DESIGN_REFERENCE_SET_NOT_FOUND"));
 
                 doThrow(new DesignProjectException("DESIGN_APPROVAL_NOT_ALLOWED")).when(commands)
-                        .enqueueReferences(42, projectId, "state-conflict", null, null);
+                        .enqueueReferences(42, projectId, "state-conflict", null, null, null, 4);
                 mvc.perform(post("/api/ai-studio/projects/{projectId}/references/generate", projectId)
                                 .with(authentication(authFor(42, Role.USER))).header("Idempotency-Key", "state-conflict")
-                                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                                .contentType(MediaType.APPLICATION_JSON).content("{\"expectedRevision\":4}"))
                         .andExpect(status().isConflict())
                         .andExpect(jsonPath("$.code").value("DESIGN_APPROVAL_NOT_ALLOWED"));
 
                 doThrow(new DesignQuotaException("DESIGN_DAILY_LIMIT_EXCEEDED")).when(commands)
-                        .enqueueReferences(42, projectId, "quota", null, null);
+                        .enqueueReferences(42, projectId, "quota", null, null, null, null);
                 mvc.perform(post("/api/ai-studio/projects/{projectId}/references/generate", projectId)
                                 .with(authentication(authFor(42, Role.USER))).header("Idempotency-Key", "quota")
                                 .contentType(MediaType.APPLICATION_JSON).content("{}"))
@@ -356,7 +388,7 @@ class SecurityFilterChainIsolationTest {
                         .andExpect(jsonPath("$.code").value("DESIGN_DAILY_LIMIT_EXCEEDED"));
 
                 doThrow(new ProviderUnavailableException("test-only provider unavailable")).when(commands)
-                        .enqueueReferences(42, projectId, "provider-unavailable", null, null);
+                        .enqueueReferences(42, projectId, "provider-unavailable", null, null, null, null);
                 mvc.perform(post("/api/ai-studio/projects/{projectId}/references/generate", projectId)
                                 .with(authentication(authFor(42, Role.USER))).header("Idempotency-Key", "provider-unavailable")
                                 .contentType(MediaType.APPLICATION_JSON).content("{}"))
@@ -497,6 +529,9 @@ class SecurityFilterChainIsolationTest {
         @Bean DesignPipelineCommandService designPipelineCommandService() { return mock(DesignPipelineCommandService.class); }
         @Bean DesignProjectRepository designProjectRepository() { return mock(DesignProjectRepository.class); }
         @Bean DesignProjectInputRepository designProjectInputRepository() { return mock(DesignProjectInputRepository.class); }
+        @Bean com.exe.morphia3d.repository.DesignConversationInputRepository designConversationInputRepository() {
+            return mock(com.exe.morphia3d.repository.DesignConversationInputRepository.class);
+        }
         @Bean DesignReferenceSetRepository designReferenceSetRepository() { return mock(DesignReferenceSetRepository.class); }
         @Bean DesignReferenceSetVersionRepository designReferenceSetVersionRepository() { return mock(DesignReferenceSetVersionRepository.class); }
         @Bean DesignReferenceSetViewRepository designReferenceSetViewRepository() { return mock(DesignReferenceSetViewRepository.class); }
@@ -504,11 +539,15 @@ class SecurityFilterChainIsolationTest {
         @Bean DesignModelVersionRepository designModelVersionRepository() { return mock(DesignModelVersionRepository.class); }
         @Bean DesignPipelineJobRepository designPipelineJobRepository() { return mock(DesignPipelineJobRepository.class); }
         @Bean DesignArtifactStore designArtifactStore() { return mock(DesignArtifactStore.class); }
+        @Bean ProviderDispatchGate providerDispatchGate() { return (provider, capability) -> false; }
+        @Bean DesignProviderProperties designProviderProperties() { return new DesignProviderProperties(); }
         @Bean DesignPipelineStatusService designPipelineStatusService(DesignProjectRepository projects,
                 DesignReferenceSetRepository sets, DesignReferenceSetVersionRepository references,
                 DesignReferenceSetViewRepository views, DesignModelVersionRepository models,
-                DesignPipelineJobRepository jobs) {
-            return new DesignPipelineStatusService(projects, sets, references, views, models, jobs);
+                DesignPipelineJobRepository jobs, ProviderDispatchGate providerDispatchGate,
+                DesignProviderProperties providerProperties) {
+            return new DesignPipelineStatusService(projects, sets, references, views, models, jobs,
+                    providerDispatchGate, providerProperties);
         }
     }
 
@@ -530,7 +569,11 @@ class SecurityFilterChainIsolationTest {
         @PostMapping("/api/orders") String checkout() { probe.hit("checkout"); return "checkout"; }
         @PostMapping("/api/orders/from-cart-item/{id}") String checkoutItem() { probe.hit("checkout"); return "checkout"; }
         @GetMapping("/api/admin/products") String adminProducts() { probe.hit("admin-products"); return "products"; }
+        @GetMapping("/api/admin/products/{id}/model-preview") String adminModelPreview() { probe.hit("admin-model-preview"); return "model-preview"; }
+        @GetMapping("/api/products/{id}/model3d") String publicActiveModel() { probe.hit("public-model"); return "model"; }
         @GetMapping("/api/admin/staff") String adminStaff() { probe.hit("admin-staff"); return "staff"; }
+        @GetMapping("/api/admin/ai-studio/providers") String providerStates() { probe.hit("provider-state"); return "providers"; }
+        @PutMapping("/api/admin/ai-studio/providers/{provider}") String updateProviderState() { probe.hit("provider-state-update"); return "updated"; }
         @GetMapping("/api/admin/tasks") String adminTasks() { probe.hit("admin-tasks"); return "tasks"; }
         @GetMapping("/api/v1/me/tasks") String employeeTasks() { probe.hit("employee-tasks"); return "tasks"; }
         @PostMapping(path = "/api/admin/products", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

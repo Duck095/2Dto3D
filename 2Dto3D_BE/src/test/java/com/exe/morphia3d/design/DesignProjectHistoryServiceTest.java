@@ -1,6 +1,8 @@
 package com.exe.morphia3d.design;
 
 import com.exe.morphia3d.entity.DesignProject;
+import com.exe.morphia3d.entity.DesignConversationState;
+import com.exe.morphia3d.entity.DesignConversationRevision;
 import com.exe.morphia3d.repository.DesignModelVersionRepository;
 import com.exe.morphia3d.repository.DesignProjectInputRepository;
 import com.exe.morphia3d.repository.DesignProjectRepository;
@@ -133,9 +135,22 @@ class DesignProjectHistoryServiceTest {
         }).toList();
         when(projects.findByOwnerUserId(eq(17), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(rows, PageRequest.of(0, 100), rows.size()));
+        var conversations = mock(DesignConversationStore.class);
+        var drafts = new java.util.HashMap<UUID, DesignConversationRevision>();
+        for (int index = 0; index < rows.size(); index++) {
+            DesignConversationRevision draft = new DesignConversationRevision();
+            draft.setProductType(index == 0 ? "keychain" : "figure");
+            draft.setKeychainVariant(index == 0 ? "click" : null);
+            draft.setStyleId("style-" + index);
+            draft.setInputMode(modes.get(index));
+            draft.setOriginalIdea("idea-" + index);
+            drafts.put(rows.get(index).getId(), draft);
+        }
+        when(conversations.historyDrafts(17, rows.stream().map(DesignProject::getId).toList())).thenReturn(drafts);
 
         var history = service(projects, mock(DesignProjectInputRepository.class),
-                mock(DesignReferenceSetRepository.class), referenceVersions, modelVersions).history(17, 0, 100);
+                mock(DesignReferenceSetRepository.class), referenceVersions, modelVersions, conversations)
+                .history(17, 0, 100);
 
         assertThat(history.content()).hasSize(10);
         assertThat(history.content()).extracting(DesignProjectSummaryResponse::status)
@@ -146,6 +161,43 @@ class DesignProjectHistoryServiceTest {
                 .containsExactly("idea-0", "idea-1", "idea-2", "idea-3", "idea-4", "idea-5", "idea-6", "idea-7", "idea-8", "idea-9");
         assertThat(history.content().get(0).keychainVariant()).isEqualTo("click");
         assertThat(history.content().get(1).keychainVariant()).isNull();
+    }
+
+    @Test
+    void historyFallsBackToPersistedProjectFieldsWhenConversationHasNoVisibleRevision() {
+        var projects = mock(DesignProjectRepository.class);
+        var references = mock(DesignReferenceSetVersionRepository.class);
+        var models = mock(DesignModelVersionRepository.class);
+        var conversations = mock(DesignConversationStore.class);
+        var inputs = mock(DesignProjectInputRepository.class);
+        UUID projectId = UUID.randomUUID();
+        DesignProject project = project(projectId, Instant.parse("2026-11-01T00:00:00Z"),
+                Instant.parse("2026-11-03T00:00:00Z"));
+        project.setProductType("figure");
+        project.setStyleId("chibi-collectible");
+        project.setInputMode("image");
+        project.setOriginalIdea("approved fox figure");
+        DesignConversationState state = new DesignConversationState();
+        state.setProjectId(projectId);
+        state.setOwnerUserId(17);
+        state.setRevision(2);
+        state.setWorkingRevision(null);
+        state.setSavedRevision(null);
+        when(projects.findByOwnerUserId(eq(17), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(project), PageRequest.of(0, 20), 1));
+        when(conversations.historyStates(17, List.of(projectId))).thenReturn(java.util.Map.of(projectId, state));
+        when(conversations.historyDrafts(17, List.of(projectId))).thenReturn(java.util.Map.of());
+        when(inputs.existsByProjectIdAndOwnerUserId(projectId, 17)).thenReturn(true);
+
+        var history = service(projects, inputs,
+                mock(DesignReferenceSetRepository.class), references, models, conversations).history(17, 0, 20);
+
+        assertThat(history.content()).singleElement().satisfies(summary -> {
+            assertThat(summary.productType()).isEqualTo("figure");
+            assertThat(summary.styleId()).isEqualTo("chibi-collectible");
+            assertThat(summary.inputMode()).isEqualTo("image");
+            assertThat(summary.originalIdea()).isEqualTo("approved fox figure");
+        });
     }
 
     @Test
@@ -165,9 +217,15 @@ class DesignProjectHistoryServiceTest {
     private DesignProjectService service(DesignProjectRepository projects, DesignProjectInputRepository inputs,
             DesignReferenceSetRepository sets, DesignReferenceSetVersionRepository references,
             DesignModelVersionRepository models) {
+        return service(projects, inputs, sets, references, models, mock(DesignConversationStore.class));
+    }
+
+    private DesignProjectService service(DesignProjectRepository projects, DesignProjectInputRepository inputs,
+            DesignReferenceSetRepository sets, DesignReferenceSetVersionRepository references,
+            DesignModelVersionRepository models, DesignConversationStore conversations) {
         var catalog = new StyleProfileCatalog();
         return new DesignProjectService(projects, inputs, sets, references, models, catalog,
-                new PromptNormalizationService(catalog), mock(MediaValidationService.class), new UnconfiguredDesignArtifactStore());
+                new PromptNormalizationService(catalog), mock(MediaValidationService.class), new UnconfiguredDesignArtifactStore(), conversations);
     }
 
     private DesignProject project(UUID id, Instant createdAt, Instant updatedAt) {

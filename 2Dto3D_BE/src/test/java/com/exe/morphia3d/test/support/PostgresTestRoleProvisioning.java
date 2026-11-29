@@ -5,11 +5,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.regex.Pattern;
 
-/** Test-only role setup for disposable PostgreSQL databases that apply migrations V15-V17. */
+/** Test-only role setup for disposable PostgreSQL databases that apply restricted owner migrations. */
 public final class PostgresTestRoleProvisioning {
     private static final Pattern ROLE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_$]*");
     private static final List<String> OWNER_ROLES = List.of(
-            "admin3d_owner", "admin3d_lock_owner", "admin3d_command_owner", "payos_trust_owner");
+            "admin3d_owner", "admin3d_lock_owner", "admin3d_command_owner", "payos_trust_owner",
+            "ai_provider_control_owner");
 
     private PostgresTestRoleProvisioning() { }
 
@@ -19,6 +20,9 @@ public final class PostgresTestRoleProvisioning {
             ensureRestrictedRole(bootstrap, role);
         }
         ensureRoleExists(bootstrap, "app_runtime");
+        ensureRoleExists(bootstrap, "ai_provider_admin");
+        bootstrap.execute("ALTER ROLE ai_provider_admin LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                + "NOREPLICATION NOBYPASSRLS PASSWORD 'disposable_provider_admin'");
 
         bootstrap.execute("GRANT " + String.join(", ", OWNER_ROLES) + " TO "
                 + migrationRoleIdentifier + " WITH INHERIT FALSE, SET TRUE");

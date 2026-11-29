@@ -129,7 +129,8 @@ class DesignerModelSnapshotPostgresAcceptanceTest {
                     "fake-asset-" + intent.mediaAssetId() + "-" + UUID.randomUUID(), intent.publicId(),
                     intent.mediaKind(), intent.resourceType(), intent.deliveryType(), format,
                     media.byteCount(), 1L, "https://res.cloudinary.com/test-cloud/" + intent.resourceType()
-                    + "/upload/v1/" + intent.publicId() + suffix);
+                    + ("authenticated".equals(intent.deliveryType())
+                    ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/") + intent.publicId() + suffix);
         }).when(storage).upload(any(), any());
     }
 
@@ -312,6 +313,8 @@ class DesignerModelSnapshotPostgresAcceptanceTest {
         DataSource root = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), "postgres", "snapshot_pg_bootstrap_test_only");
         bootstrap = new JdbcTemplate(root);
         provisionRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), "admin3d_migrator", MIGRATOR_PASSWORD)
                 .locations("classpath:db/migration").schemas("public").defaultSchema("public")
                 .cleanDisabled(true).target(MigrationVersion.fromVersion("14")).load().migrate();

@@ -144,6 +144,10 @@ class AdminProductMeshRealHttpPostgresAcceptanceTest {
         DataSource root = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), "postgres", "admin3d_bootstrap_test_only");
         bootstrap = new JdbcTemplate(root);
         provisionRoles();
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
+        com.exe.morphia3d.test.support.PostgresTestRoleProvisioning.provisionMigrationRoles(
+                bootstrap, "admin3d_migrator");
         Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), "admin3d_migrator", MIGRATOR_PASSWORD)
                 .locations("classpath:db/migration").schemas("public").defaultSchema("public")
                 .cleanDisabled(true).target(MigrationVersion.fromVersion("14")).load().migrate();
@@ -1130,10 +1134,12 @@ class AdminProductMeshRealHttpPostgresAcceptanceTest {
             try (var stream = media.file().getInputStream()) { bytes = stream.readAllBytes(); }
             storedUploads.add(new StoredUpload(intent.mediaKind(), bytes, sha256(bytes)));
             String format = media.mediaKind() == MediaKind.MODEL_3D ? "glb" : "png";
+            String signature = "authenticated".equals(intent.deliveryType()) ? "/s--test-signature--" : "";
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud",
                     "fake-asset-" + intent.mediaAssetId(), intent.publicId(), intent.mediaKind(),
                     intent.resourceType(), intent.deliveryType(), format, media.byteCount(), 1L,
-                    "https://res.cloudinary.com/test-cloud/" + intent.resourceType() + "/upload/v1/"
+                    "https://res.cloudinary.com/test-cloud/" + intent.resourceType() + "/"
+                            + intent.deliveryType() + signature + "/v1/"
                             + intent.publicId() + (media.mediaKind() == MediaKind.IMAGE ? ".png" : ""));
         }).when(storage).upload(any(MediaUploadIntent.class), any(ValidatedMedia.class));
     }

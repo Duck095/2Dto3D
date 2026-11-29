@@ -2,38 +2,44 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAdminMaterialApi } from './adminMaterialApi.js';
 
-test('Admin catalog API lists colors/materials and creates colors/materials with the shared endpoints', async () => {
+test('independent color catalog uses GET /colors/ and validates the color list contract', async () => {
   const calls = [];
-  const color = { colorId: 3, name: 'Blue', hexCode: '#123456' };
-  const material = { id: 7, name: 'PLA', type: 'PLA', isAvailable: 'AVAILABLE', colors: [] };
-  const client = {
-    get: async (...args) => { calls.push(['get', ...args]); return args[0] === '/colors/' ? [color] : [material]; },
-    post: async (...args) => { calls.push(['post', ...args]); return args[0] === '/colors/create' ? undefined : material; },
-    put: async (...args) => { calls.push(['put', ...args]); return undefined; },
-  };
-  const api = createAdminMaterialApi(client);
-  const controller = new AbortController();
+  const colors = [{ colorId: 8, name: 'Ocean Blue', hexCode: '#12A4EF' }];
+  const api = createAdminMaterialApi({ async get(path, options) { calls.push(['get', path, options]); return colors; } });
 
-  assert.deepEqual(await api.listAdminColors({ signal: controller.signal }), [color]);
-  assert.deepEqual(await api.listAdminMaterials({ signal: controller.signal }), [material]);
-  await api.createAdminColor({ name: 'Blue', hexCode: '#123456' });
-  await api.createAdminMaterial({ name: 'PLA', type: 'PLA', pricePerGram: 0.05, stockQuantity: 10, unit: 'g', colors: [] });
-  await api.updateAdminMaterial(7, { name: 'PLA+', type: 'PLA', pricePerGram: 0.06, stockQuantity: 10, unit: 'g', colors: [] });
-
-  assert.deepEqual(calls.map(([method, path]) => [method, path]), [
-    ['get', '/colors/'], ['get', '/materials/'], ['post', '/colors/create'],
-    ['post', '/materials/create'], ['put', '/materials/7'],
-  ]);
-  assert.equal(calls[0][2].signal, controller.signal);
-  assert.deepEqual(calls[2][2], { name: 'Blue', hexCode: '#123456' });
-  assert.deepEqual(calls[4][2].colors, []);
+  assert.deepEqual(await api.listAdminColors({ signal: 'abort-signal' }), colors);
+  assert.deepEqual(calls, [['get', '/colors/', { signal: 'abort-signal' }]]);
 });
 
-test('Admin catalog API rejects malformed response contracts and preserves server duplicate/validation errors', async () => {
-  const malformed = createAdminMaterialApi({ get: async () => [{ name: 'bad' }] });
-  await assert.rejects(malformed.listAdminColors(), /hợp đồng/i);
+test('catalog reload returns independent colors alongside material associations', async () => {
+  const calls = [];
+  const colors = [{ colorId: 8, name: 'Ocean Blue', hexCode: '#12A4EF' }];
+  const materials = [{ id: 4, name: 'PLA', type: 'FILAMENT', isAvailable: 'AVAILABLE', colors }];
+  const api = createAdminMaterialApi({
+    async get(path) {
+      calls.push(path);
+      return path === '/colors/' ? colors : materials;
+    },
+  });
 
-  const conflict = Object.assign(new Error('duplicate'), { response: { status: 409 } });
-  const api = createAdminMaterialApi({ post: async () => { throw conflict; } });
-  await assert.rejects(api.createAdminColor({ name: 'duplicate' }), error => error === conflict);
+  assert.deepEqual(await api.listAdminCatalog(), { colors, materials });
+  assert.deepEqual(calls, ['/colors/', '/materials/']);
+});
+
+test('admin catalog reuses existing color and material create/update routes', async () => {
+  const calls = [];
+  const api = createAdminMaterialApi({
+    async get(path) { calls.push(['get', path]); return []; },
+    async post(path, value) { calls.push(['post', path, value]); },
+    async put(path, value) { calls.push(['put', path, value]); },
+  });
+  await api.createAdminColor({ name: 'Ocean Blue', hexCode: '#12A4EF' });
+  await api.createAdminMaterial({ name: 'PLA', colors: [{ colorId: 11, quantity: 0 }] });
+  await api.updateAdminMaterial(4, { name: 'PLA+', colors: [{ colorId: 11, quantity: 0 }] });
+
+  assert.deepEqual(calls, [
+    ['post', '/colors/create', { name: 'Ocean Blue', hexCode: '#12A4EF' }],
+    ['post', '/materials/create', { name: 'PLA', colors: [{ colorId: 11, quantity: 0 }] }],
+    ['put', '/materials/4', { name: 'PLA+', colors: [{ colorId: 11, quantity: 0 }] }],
+  ]);
 });

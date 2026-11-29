@@ -286,6 +286,36 @@ test('project display data requires confirmed product, style, status, and idea f
     assert.equal(resolveDesignProject({ ...project, projectId: 'project-other' }, 'project-123'), null);
 });
 
+test('conversation display data preserves backend working and saved revision visibility tokens', () => {
+    const project = resolveDesignProject({
+        projectId: 'project-123', productType: 'figure', styleId: 'chibi-collectible',
+        inputMode: 'text', status: 'DRAFT', originalIdea: 'A bird',
+        workingRevision: 4, savedRevision: 2, revision: 5, historyVisible: true, activeWork: true,
+    }, 'project-123');
+    assert.deepEqual({
+        workingRevision: project.workingRevision,
+        savedRevision: project.savedRevision,
+        revision: project.revision,
+        historyVisible: project.historyVisible,
+        activeWork: project.activeWork,
+    }, {
+        workingRevision: 4, savedRevision: 2, revision: 5, historyVisible: true, activeWork: true,
+    });
+});
+
+test('project detail accepts legacy uppercase input mode and missing conversation pointers', () => {
+    const project = resolveDesignProject({
+        projectId: 'legacy-text', productType: 'figure', styleId: 'chibi-collectible',
+        inputMode: 'TEXT', status: 'COMPLETED', originalIdea: 'A legacy design',
+        workingRevision: null, savedRevision: null, revision: 2, historyVisible: true, activeWork: false,
+    }, 'legacy-text');
+    assert.ok(project);
+    assert.equal(project.inputMode, 'text');
+    assert.equal(project.workingRevision, null);
+    assert.equal(project.savedRevision, null);
+    assert.equal(project.revision, 2);
+});
+
 test('an IMAGE Project without originalIdea remains readable without restoring an image file', () => {
     const project = resolveDesignProject({
         productType: 'figure', styleId: 'chibi-collectible', inputMode: 'image', status: 'DRAFT',

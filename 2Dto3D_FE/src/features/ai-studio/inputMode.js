@@ -1,3 +1,12 @@
+const DESIGN_INPUT_MODES = new Set(['text', 'image', 'multi']);
+
+export function normalizeDesignInputMode(value, casing = 'lower') {
+    if (typeof value !== 'string') return null;
+    const normalized = value.toLowerCase();
+    if (!DESIGN_INPUT_MODES.has(normalized)) return null;
+    return casing === 'upper' ? normalized.toUpperCase() : normalized;
+}
+
 export function getStudioInputMode(search, modelEditDraft = null) {
     if (modelEditDraft) return modelEditDraft.imageDataUrl ? 'image' : 'text';
     const requestedMode = new URLSearchParams(search).get('mode');

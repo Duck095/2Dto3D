@@ -43,6 +43,16 @@ class SecurityConfigCorsTest {
     }
 
     @Test
+    void persistentTestAllowsOnlyItsIsolatedFrontendOrigin() {
+        String testFrontendOrigin = "http://127.0.0.1:3001";
+        CorsConfiguration persistentTest = configurationFor("persistent-test");
+        CorsConfiguration production = configurationFor("prod");
+
+        assertThat(persistentTest.getAllowedOrigins()).contains(testFrontendOrigin);
+        assertThat(production.getAllowedOrigins()).doesNotContain(testFrontendOrigin);
+    }
+
+    @Test
     void allowedOriginCanPreflightPostWithIdempotencyAndLegacyHeaders() throws Exception {
         String origin = "http://localhost:3000";
         MockHttpServletResponse response = preflight("prod", origin, "POST",
@@ -58,7 +68,8 @@ class SecurityConfigCorsTest {
         CorsConfiguration configuration = configurationFor("prod");
         assertThat(configuration.getAllowedMethods()).containsExactly("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");
         assertThat(configuration.getAllowedHeaders()).containsExactly(
-                "Authorization", "Content-Type", "X-Requested-With", "Idempotency-Key").doesNotContain("*");
+                "Authorization", "Content-Type", "Range", "X-Requested-With", "Idempotency-Key").doesNotContain("*");
+        assertThat(configuration.getExposedHeaders()).containsExactly("Accept-Ranges", "Content-Range", "Content-Length");
         assertThat(configuration.getAllowedOrigins()).doesNotContain("*");
     }
 

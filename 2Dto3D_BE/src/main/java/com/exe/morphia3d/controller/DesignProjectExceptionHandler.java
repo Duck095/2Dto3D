@@ -18,7 +18,8 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.bind.MissingRequestHeaderException;
 
 @RestControllerAdvice(assignableTypes = {
-        DesignProjectController.class, DesignPipelineController.class, DesignArtifactController.class,
+        DesignProjectController.class, DesignPipelineController.class, AdminAiStudioJobController.class,
+        DesignArtifactController.class,
         DesignPrintReadinessController.class
 })
 public class DesignProjectExceptionHandler {
@@ -29,10 +30,11 @@ public class DesignProjectExceptionHandler {
         HttpStatus status = switch (failure.getCode()) {
             case "DESIGN_PROJECT_NOT_FOUND", "DESIGN_REFERENCE_SET_NOT_FOUND", "DESIGN_REFERENCE_VERSION_NOT_FOUND",
                     "DESIGN_MODEL_VERSION_NOT_FOUND", "DESIGN_ARTIFACT_NOT_FOUND" -> HttpStatus.NOT_FOUND;
-            case "DESIGN_IDEMPOTENCY_CONFLICT", "DESIGN_REFERENCE_VERSION_NOT_LATEST" -> HttpStatus.CONFLICT;
+            case "DESIGN_REVISION_CONFLICT", "DESIGN_IDEMPOTENCY_CONFLICT", "DESIGN_REFERENCE_VERSION_NOT_LATEST",
+                    "DESIGN_ADVANCED_OPERATION_DISABLED", "DESIGN_ADVANCED_FINAL_DESIGN_DISABLED" -> HttpStatus.CONFLICT;
             case "DESIGN_APPROVAL_NOT_ALLOWED", "DESIGN_REFERENCE_REVISION_NOT_ALLOWED",
                     "DESIGN_MODEL_REVISION_NOT_ALLOWED", "DESIGN_REFERENCES_NOT_APPROVED",
-                    "DESIGN_REFERENCE_SNAPSHOT_INCOMPLETE" -> HttpStatus.CONFLICT;
+                    "DESIGN_REFERENCE_SNAPSHOT_INCOMPLETE", "DESIGN_JOB_CANCELLATION_NOT_ALLOWED" -> HttpStatus.CONFLICT;
             case "DESIGN_AUTH_REQUIRED" -> HttpStatus.UNAUTHORIZED;
             case "DESIGN_ARTIFACT_STORE_UNAVAILABLE" -> HttpStatus.SERVICE_UNAVAILABLE;
             default -> HttpStatus.BAD_REQUEST;

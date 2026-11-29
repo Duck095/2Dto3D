@@ -41,9 +41,10 @@ test('product changes replace a style that is not available in the new product g
     assert.equal(getValidStyleForProduct('figure', 'ordinary', 'architectural-miniature'), 'chibi-collectible');
 });
 
-test('multi-view never enables generation while existing jobs can still be tracked', () => {
-    assert.equal(isStudioGenerateActionDisabled({ inputMode: 'multi', inputReady: true }), true);
-    assert.equal(isStudioGenerateActionDisabled({ inputMode: 'multi', inputReady: true, requestIndeterminate: true }), true);
+test('multi-view enables generation only after its inputs are ready while existing jobs can still be tracked', () => {
+    assert.equal(isStudioGenerateActionDisabled({ inputMode: 'multi', inputReady: true }), false);
+    assert.equal(isStudioGenerateActionDisabled({ inputMode: 'multi', inputReady: false }), true);
+    assert.equal(isStudioGenerateActionDisabled({ inputMode: 'multi', inputReady: false, requestIndeterminate: true }), false);
     assert.equal(isStudioGenerateActionDisabled({ inputMode: 'multi', activeJobId: 'job-1' }), false);
     assert.equal(isStudioGenerateActionDisabled({ inputMode: 'text', inputReady: true }), false);
     assert.equal(isStudioGenerateActionDisabled({ inputMode: 'image', inputReady: false }), true);
@@ -94,6 +95,45 @@ test('workflow steps follow confirmed Backend project, reference, model, and app
     const draft = getStudioWorkflowSteps({ projectState: project, pipelineState: pipeline('DRAFT') });
     assert.equal(draft[0].status, 'confirmed');
     assert.equal(draft[1].status, 'not-started');
+
+    const queuedReferences = getStudioWorkflowSteps({
+        projectState: project,
+        pipelineState: pipeline('REFERENCES_QUEUED', [reference('GENERATING', 'reference-queued')], [], [{
+            jobId: 'reference-job', stage: 'REFERENCE_IMAGE', status: 'PENDING', attemptCount: 0,
+            createdAt: '2026-11-18T10:00:00Z', updatedAt: '2026-11-18T10:00:00Z',
+        }]),
+    });
+    assert.equal(queuedReferences[1].status, 'queued');
+    assert.match(queuedReferences[1].detail, /chờ/i);
+    assert.doesNotMatch(queuedReferences[1].detail, /đang tạo/i);
+
+    const processingReferences = getStudioWorkflowSteps({
+        projectState: project,
+        pipelineState: pipeline('REFERENCES_GENERATING', [reference('GENERATING')], [], [{
+            jobId: 'reference-job', stage: 'REFERENCE_IMAGE', status: 'PROCESSING', attemptCount: 1,
+            createdAt: '2026-11-18T10:00:00Z', updatedAt: '2026-11-18T10:00:00Z',
+        }]),
+    });
+    assert.equal(processingReferences[1].status, 'processing');
+
+    const unavailableQueued = getStudioWorkflowSteps({
+        projectState: project,
+        pipelineState: { ...pipeline('REFERENCES_QUEUED', [reference('GENERATING')], [], [{
+            jobId: 'reference-job', stage: 'REFERENCE_IMAGE', status: 'PENDING', attemptCount: 0,
+            createdAt: '2026-11-18T10:00:00Z', updatedAt: '2026-11-18T10:00:00Z',
+        }]), pipeline: { ...pipeline('REFERENCES_QUEUED', [reference('GENERATING')], [], []).pipeline, referenceProviderAvailable: false } },
+    });
+    assert.equal(unavailableQueued[1].status, 'queued');
+    assert.match(unavailableQueued[1].detail, /GPT Image.*(tắt|không khả dụng)/i);
+
+    const unavailableDraft = getStudioWorkflowSteps({
+        projectState: project,
+        pipelineState: { ...pipeline('DRAFT'), pipeline: { ...pipeline('DRAFT').pipeline, referenceProviderAvailable: false, modelProviderAvailable: false } },
+    });
+    assert.equal(unavailableDraft[1].status, 'unavailable');
+    assert.match(unavailableDraft[1].detail, /GPT Image/i);
+    assert.equal(unavailableDraft[3].status, 'unavailable');
+    assert.match(unavailableDraft[3].detail, /Meshy/i);
 
     const referenceReview = getStudioWorkflowSteps({
         projectState: project, pipelineState: pipeline('REFERENCES_REVIEW', [reference('READY_FOR_REVIEW')]),

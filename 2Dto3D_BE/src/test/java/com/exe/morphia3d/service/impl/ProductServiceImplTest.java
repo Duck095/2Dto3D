@@ -167,7 +167,7 @@ class ProductServiceImplTest {
     }
 
     @Test
-    void detailMapsEveryImageAndResolvesModelFileOrReturnsNullWhenMissing() {
+    void detailMapsEveryImageAndDoesNotExposeLegacyModelProviderUrl() {
         Model3d modelWithFile = model(7, "Chair");
         modelWithFile.setFilePath3d("chair-model");
         when(modelRepository.findByIdAndSourceTypeAndStatus(7, ModelType.DESIGNER_MODEL, ModelStatus.ACTIVE))
@@ -176,7 +176,6 @@ class ProductServiceImplTest {
                 image(2, modelWithFile, "primary-chair", true),
                 image(1, modelWithFile, "secondary-chair", false)));
         when(partRepository.findByModel_IdOrderByIdAsc(7)).thenReturn(List.of());
-        when(modelUrlResolver.resolve("chair-model")).thenReturn("https://media.example/raw/chair-model");
 
         ProductDetailResponse detail = productService.getProduct(7);
 
@@ -184,7 +183,7 @@ class ProductServiceImplTest {
         assertThat(detail.images().get(0).url()).isEqualTo("https://media.example/image/upload/primary-chair");
         assertThat(detail.images().get(0).primary()).isTrue();
         assertThat(detail.images().get(1).url()).isEqualTo("https://media.example/image/upload/secondary-chair");
-        assertThat(detail.model3dUrl()).isEqualTo("https://media.example/raw/chair-model");
+        assertThat(detail.model3dUrl()).isNull();
 
         Model3d modelWithoutFile = model(8, "Table");
         when(modelRepository.findByIdAndSourceTypeAndStatus(8, ModelType.DESIGNER_MODEL, ModelStatus.ACTIVE))
@@ -241,16 +240,16 @@ class ProductServiceImplTest {
         when(partRepository.findByModel_IdOrderByIdAsc(9)).thenReturn(List.of());
         when(mediaUrlResolver.resolve(modelAsset, MediaKind.MODEL_3D))
                 .thenReturn("https://res.cloudinary.com/test-cloud/raw/upload/v3/" + modelAsset.getPublicId());
+        when(mediaUrlResolver.isValidModelAsset(modelAsset)).thenReturn(true);
         when(mediaUrlResolver.resolve(imageAsset, MediaKind.IMAGE))
                 .thenReturn("https://res.cloudinary.com/test-cloud/image/upload/v4/" + imageAsset.getPublicId() + ".webp");
 
         ProductDetailResponse response = productService.getProduct(9);
 
-        assertThat(response.model3dUrl()).isEqualTo(
-                "https://res.cloudinary.com/test-cloud/raw/upload/v3/" + modelAsset.getPublicId());
+        assertThat(response.model3dUrl()).isEqualTo("/api/products/9/model3d");
         assertThat(response.images()).extracting(imageResponse -> imageResponse.url()).containsExactly(
                 "https://res.cloudinary.com/test-cloud/image/upload/v4/" + imageAsset.getPublicId() + ".webp");
-        verify(mediaUrlResolver).resolve(modelAsset, MediaKind.MODEL_3D);
+        verify(mediaUrlResolver).isValidModelAsset(modelAsset);
         verify(mediaUrlResolver).resolve(imageAsset, MediaKind.IMAGE);
         verifyNoInteractions(modelUrlResolver);
     }
@@ -292,6 +291,7 @@ class ProductServiceImplTest {
         when(imageRepository.findByModel_IdOrderByIsPrimaryDescIdAsc(productId)).thenReturn(List.of());
         when(partRepository.findByModel_IdOrderByIdAsc(productId)).thenReturn(List.of());
         when(mediaUrlResolver.resolve(asset, MediaKind.MODEL_3D)).thenReturn(safeUrl);
+        when(mediaUrlResolver.isValidModelAsset(asset)).thenReturn(true);
 
         GlbStructure structure = new GlbStructure(0,
                 List.of(new GlbStructure.Scene(0, "Scene", List.of(0))),
@@ -326,7 +326,7 @@ class ProductServiceImplTest {
 
         var response = productService.getProduct(productId);
 
-        assertThat(response.model3dUrl()).isEqualTo(safeUrl);
+        assertThat(response.model3dUrl()).isEqualTo("/api/products/" + productId + "/model3d");
         assertThat(response.modelMeshAppearances()).containsExactly(new com.exe.morphia3d.dto.response.ProductMeshAppearanceResponse(
                 0, 0, 0, true,
                 new com.exe.morphia3d.dto.response.ProductMeshAppearanceResponse.ProductMeshColorResponse(31, "Ocean blue", "#123456"),

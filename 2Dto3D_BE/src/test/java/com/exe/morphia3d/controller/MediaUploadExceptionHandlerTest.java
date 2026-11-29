@@ -96,6 +96,11 @@ class MediaUploadExceptionHandlerTest {
         doThrow(new MediaStorageException(MediaStorageException.Reason.INVALID_PROVIDER_RESPONSE))
                 .when(uploadService).create(any(), any(), any(), any());
         mockUpload().andExpect(status().isBadGateway());
+
+        doThrow(new MediaStorageException(MediaStorageException.Reason.INPUT_TOO_LARGE))
+                .when(uploadService).create(any(), any(), any(), any());
+        mockUpload().andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.message").value("The upload exceeds the configured file size limit"));
     }
 
     @Test

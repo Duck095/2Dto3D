@@ -175,7 +175,7 @@ class SecurityAndAuthIntegrationTest {
     void registerPersistsSafeDefaultsAndEncodedPassword() throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"New User\",\"email\":\"new@example.com\",\"phone\":\"123\",\"password\":\"secret1\"}"))
+                        .content("{\"name\":\"New User\",\"email\":\"new@example.com\",\"phone\":\"123\",\"password\":\"secret1\",\"role\":\"ADMIN\",\"status\":\"UNACTIVE\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.email").value("new@example.com"))
                 .andExpect(jsonPath("$.role").value("USER"))
@@ -184,6 +184,18 @@ class SecurityAndAuthIntegrationTest {
         User saved = userRepository.findByEmail("new@example.com").orElseThrow();
         assertThat(saved.getPassword()).isNotEqualTo("secret1");
         assertThat(passwordEncoder.matches("secret1", saved.getPassword())).isTrue();
+    }
+
+    @Test
+    void duplicateRegistrationReturnsConflictWithoutCreatingAnotherAccount() throws Exception {
+        String body = "{\"name\":\"New User\",\"email\":\"duplicate@example.com\",\"password\":\"secret1\"}";
+
+        mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict());
+
+        assertThat(userRepository.findByEmail("duplicate@example.com")).isPresent();
     }
 
     @Test

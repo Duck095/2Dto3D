@@ -66,7 +66,7 @@ function makeReferenceVersion({ status, views = [], versionId = REFERENCE_V1, ve
 }
 
 function makePipeline(projectStatus = 'DRAFT') {
-  return { projectId: PROJECT_ID, projectStatus, referenceVersions: [], modelVersions: [], jobs: [] };
+  return { projectId: PROJECT_ID, projectStatus, referenceProviderAvailable: true, modelProviderAvailable: true, referenceVersions: [], modelVersions: [], jobs: [] };
 }
 
 function makeInitialApprovedModelPipeline(modelVersionCount = 1) {
@@ -85,9 +85,23 @@ function makeInitialApprovedModelPipeline(modelVersionCount = 1) {
   };
 }
 
-async function installWorkflowApi(page, { onGenerateReference, onModelArtifact, onPrintReadiness, printReadinessResponses = [], progressReferences = false, failFirstReference = false, uncertainFirstReference = false, invalidReferenceBytes = false, mismatchReferenceHash = false, initialApprovedModel = false, initialModelVersions = 1 } = {}) {
+async function installWorkflowApi(page, {
+  onGenerateReference, onModelArtifact, onPrintReadiness, onProjectGet, onCreateProject,
+  printReadinessResponses = [], progressReferences = false, failFirstReference = false,
+  uncertainFirstReference = false, invalidReferenceBytes = false, mismatchReferenceHash = false,
+  initialApprovedModel = false, initialModelVersions = 1, initialPipeline,
+  projectOverrides = {}, conversationUpdateStatus = 200, discardStatus = 200, legacyHistoryStatus = 200,
+  projectHistoryItems = [],
+} = {}) {
   const calls = [];
-  let pipeline = initialApprovedModel ? makeInitialApprovedModelPipeline(initialModelVersions) : makePipeline();
+  let pipeline = initialPipeline || (initialApprovedModel ? makeInitialApprovedModelPipeline(initialModelVersions) : makePipeline());
+  let projectRecord = {
+    projectId: PROJECT_ID, productType: 'figure', keychainVariant: null, styleId: 'chibi-collectible',
+    inputMode: 'text', originalIdea: 'Workflow fixture project', status: pipeline.projectStatus,
+    revision: 1, workingRevision: 1, savedRevision: 1, historyVisible: true, activeWork: false, inputs: [],
+    ...projectOverrides,
+  };
+  let projectGetCount = 0;
   let currentReferenceId = '';
   let currentReferenceNumber = 0;
   let referenceGenerationCount = 0;
@@ -103,16 +117,56 @@ async function installWorkflowApi(page, { onGenerateReference, onModelArtifact, 
     const url = new URL(request.url());
     const path = url.pathname;
     if (!path.startsWith('/api/')) return route.continue();
-    calls.push({ method: request.method(), path, body: request.postDataJSON?.() || null, idempotencyKey: request.headers()['idempotency-key'] || '' });
+    let requestBody = null;
+    try { requestBody = request.postDataJSON(); } catch { /* Multipart requests are asserted through their method and headers. */ }
+    const rawBody = request.postDataBuffer()?.toString('utf8') || '';
+    const multipartDataPart = rawBody.match(/Content-Type: application\/json\r\n\r\n([\s\S]*?)\r\n--/i)?.[1];
+    let multipartData = null;
+    try { multipartData = JSON.parse(multipartDataPart || 'null'); } catch { /* Invalid multipart JSON remains visible as null in the fixture call. */ }
+    calls.push({
+      method: request.method(), path, body: requestBody,
+      multipartData,
+      idempotencyKey: request.headers()['idempotency-key'] || '',
+      contentType: request.headers()['content-type'] || '',
+      multipartFields: [...rawBody.matchAll(/name="([^"]+)"/g)].map(match => match[1]),
+      multipartFiles: [...rawBody.matchAll(/filename="([^"]+)"/g)].map(match => match[1]),
+    });
     if (path === '/api/v1/me') {
       const account = request.headers()['authorization']?.endsWith('WORKFLOW_B') ? 'b' : 'a';
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: `workflow-user-${account}`, email: `${account}@example.invalid`, role: 'USER', contexts: ['CUSTOMER'] }) });
     }
-    if (path === '/api/ai-studio/generations/history') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: [], totalElements: 0 }) });
-    if (path === '/api/ai-studio/projects' && request.method() === 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, first: true, last: true }) });
+    if (path === '/api/ai-studio/generations/history') return route.fulfill({ status: legacyHistoryStatus, contentType: 'application/json', body: JSON.stringify(legacyHistoryStatus === 200 ? { content: [], totalElements: 0 } : { code: 'TEST_ONLY_LEGACY_HISTORY_ERROR' }) });
+    if (path === '/api/ai-studio/projects' && request.method() === 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: projectHistoryItems, page: 0, size: 20, totalElements: projectHistoryItems.length, totalPages: projectHistoryItems.length ? 1 : 0, first: true, last: true }) });
+    if (path === '/api/ai-studio/projects' && request.method() === 'POST') {
+      const dataPart = rawBody.match(/Content-Type: application\/json\r\n\r\n([\s\S]*?)\r\n--/i)?.[1];
+      let submittedProject = {};
+      try { submittedProject = JSON.parse(dataPart || '{}'); } catch { /* Response remains a valid fixture DTO. */ }
+      projectRecord = { ...projectRecord, ...submittedProject, projectId: PROJECT_ID, revision: 1, workingRevision: 1, savedRevision: 1, status: 'DRAFT' };
+      pipeline = makePipeline('DRAFT');
+      if (onCreateProject) return onCreateProject(route, request, projectRecord);
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(projectRecord) });
+    }
     if (path === `/api/ai-studio/projects/${PROJECT_ID}` && request.method() === 'GET') {
       if (request.headers()['authorization']?.endsWith('WORKFLOW_B')) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ code: 'TEST_ONLY_NOT_FOUND' }) });
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projectId: PROJECT_ID, productType: 'figure', keychainVariant: null, styleId: 'chibi-collectible', inputMode: 'text', originalIdea: 'Workflow fixture project', status: pipeline.projectStatus, inputs: [] }) });
+      projectGetCount += 1;
+      if (onProjectGet) return onProjectGet(route, request, projectGetCount, projectRecord);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...projectRecord, status: pipeline.projectStatus }) });
+    }
+    if (path.startsWith(`/api/ai-studio/projects/${PROJECT_ID}/inputs/`) && path.endsWith('/content') && request.method() === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: image });
+    }
+    if (path === `/api/ai-studio/projects/${PROJECT_ID}/conversation` && request.method() === 'PUT') {
+      if (conversationUpdateStatus !== 200) return route.fulfill({ status: conversationUpdateStatus, contentType: 'application/json', body: JSON.stringify({ code: `TEST_ONLY_UPDATE_${conversationUpdateStatus}` }) });
+      const command = request.postDataJSON();
+      const revision = projectRecord.revision + 1;
+      projectRecord = { ...projectRecord, ...command, revision, workingRevision: revision, savedRevision: command.save ? revision : projectRecord.savedRevision };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(projectRecord) });
+    }
+    if (path === `/api/ai-studio/projects/${PROJECT_ID}/conversation/discard` && request.method() === 'POST') {
+      if (discardStatus !== 200) return route.fulfill({ status: discardStatus, contentType: 'application/json', body: JSON.stringify({ code: `TEST_ONLY_DISCARD_${discardStatus}` }) });
+      const revision = projectRecord.revision + 1;
+      projectRecord = { ...projectRecord, originalIdea: 'Workflow fixture project', revision, workingRevision: revision, savedRevision: revision };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(projectRecord) });
     }
     if (path === `/api/ai-studio/projects/${PROJECT_ID}/pipeline` && request.method() === 'GET') {
       const responsePipeline = referenceSnapshots.length ? referenceSnapshots.shift() : pipeline;
@@ -239,8 +293,8 @@ test('Design Project review unlocks print preparation only after READY provenanc
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
   await expect(page.getByRole('heading', { name: 'Design Pipeline' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Tạo ảnh tham chiếu' })).toBeVisible();
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await expect(page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' })).toBeVisible();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
   await expect(page.getByRole('img', { name: 'Ảnh tham chiếu front' })).toBeVisible();
   await page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' }).click();
@@ -268,7 +322,7 @@ test('Design Project review unlocks print preparation only after READY provenanc
   const commands = api.calls.filter(call => call.method === 'POST' && /references\/generate|\/approval|models\/generate/.test(call.path));
   expect(commands).toHaveLength(4);
   expect(commands.every(command => command.idempotencyKey.length > 0)).toBe(true);
-  expect(commands[0].body).toEqual({ viewSlot: null, revisionFeedback: null });
+  expect(commands[0].body).toEqual({ expectedRevision: 1 });
   expect(commands[1].body).toEqual({ decision: 'APPROVED', feedback: '' });
   expect(commands[2].body).toEqual({ referenceVersionId: REFERENCE_V1, revisionFeedback: null });
   expect(commands[3].body).toEqual({ decision: 'APPROVED', feedback: '' });
@@ -630,9 +684,11 @@ test('reference generation visibly progresses from queued through processing to 
   await page.clock.install({ time: new Date('2026-11-18T10:00:00Z') });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   const stepper = page.getByRole('list', { name: 'Tiến trình AI Studio' });
-  await expect(stepper.getByText('Backend đang tạo ảnh tham chiếu.')).toBeVisible();
+  await expect(stepper.locator('li.is-queued')).toContainText('Yêu cầu đã vào hàng đợi; đang chờ worker xử lý.');
+  await expect(stepper.getByText('Backend đang tạo ảnh tham chiếu.')).toHaveCount(0);
+  await expect(page.getByText(/lượt xem.*thiếu|view.*missing|thiếu.*view|view.*trùng/i)).toHaveCount(0);
   await page.clock.fastForward(8_000);
   await expect(stepper.getByText('Backend đang tạo ảnh tham chiếu.')).toBeVisible();
   await page.clock.fastForward(8_000);
@@ -645,14 +701,14 @@ test('failed reference job offers a backend retry with a fresh idempotency key',
   const api = await installWorkflowApi(page, { failFirstReference: true });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await expect(page.getByRole('button', { name: 'Thử lại tạo ảnh tham chiếu' })).toBeVisible();
   await page.getByRole('button', { name: 'Thử lại tạo ảnh tham chiếu' }).click();
   await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
   const retries = api.calls.filter(call => call.method === 'POST' && call.path.endsWith('/references/generate'));
   expect(retries).toHaveLength(2);
   expect(retries[0].idempotencyKey).not.toBe(retries[1].idempotencyKey);
-  expect(retries[1].body).toEqual({ viewSlot: null, revisionFeedback: null });
+  expect(retries[1].body).toEqual({ expectedRevision: 1 });
 });
 
 test('network uncertainty retry reuses the original idempotency key', async ({ page }) => {
@@ -660,9 +716,9 @@ test('network uncertainty retry reuses the original idempotency key', async ({ p
   const api = await installWorkflowApi(page, { uncertainFirstReference: true });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Mất kết nối trước khi xác nhận thao tác.' })).toBeVisible();
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
   const retries = api.calls.filter(call => call.method === 'POST' && call.path.endsWith('/references/generate'));
   expect(retries).toHaveLength(2);
@@ -670,26 +726,348 @@ test('network uncertainty retry reuses the original idempotency key', async ({ p
   expect(retries[0].idempotencyKey).toBe(retries[1].idempotencyKey);
 });
 
-test('reference changes request creates a Backend revision from the selected view and feedback', async ({ page }) => {
+test('reference revision uses a selected complete source set and feedback without a view slot', async ({ page }) => {
   await installSession(page);
   const api = await installWorkflowApi(page);
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await page.getByLabel('Phản hồi duyệt ảnh (không bắt buộc)').fill('Please revise the front view.');
   await page.getByRole('button', { name: 'Yêu cầu chỉnh sửa' }).click();
-  await expect(page.getByLabel('Góc cần chỉnh sửa')).toBeVisible();
+  await expect(page.getByLabel('Góc cần chỉnh sửa')).toHaveCount(0);
   await page.getByLabel('Nội dung chỉnh sửa').fill('Make the front silhouette wider.');
-  await page.getByRole('button', { name: 'Tạo revision ảnh' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ bốn ảnh mới' }).click();
   await expect(page.getByRole('combobox', { name: 'Phiên bản ảnh tham chiếu' })).toHaveValue(REFERENCE_V2);
   await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
 
   const commands = api.calls.filter(call => call.method === 'POST' && /references\/generate|\/approval/.test(call.path));
   expect(commands).toHaveLength(3);
-  expect(commands[0].body).toEqual({ viewSlot: null, revisionFeedback: null });
+  expect(commands[0].body).toEqual({ expectedRevision: 1 });
   expect(commands[1].body).toEqual({ decision: 'CHANGES_REQUESTED', feedback: 'Please revise the front view.' });
-  expect(commands[2].body).toEqual({ viewSlot: 'front', revisionFeedback: 'Make the front silhouette wider.' });
+  expect(commands[2].body).toEqual({ sourceReferenceVersionId: REFERENCE_V1, revisionFeedback: 'Make the front silhouette wider.', expectedRevision: 1 });
   expect(commands.every(command => command.idempotencyKey.length > 0)).toBe(true);
+});
+
+for (const { label, viewport } of [
+  { label: 'desktop', viewport: { width: 1440, height: 950 } },
+  { label: 'mobile', viewport: { width: 390, height: 844 } },
+]) {
+  test(`conversation exit dialog is keyboard-safe and fits the ${label} viewport`, async ({ page }) => {
+    await installSession(page);
+    await installWorkflowApi(page);
+    await page.setViewportSize(viewport);
+    await page.goto(`/studio?projectId=${PROJECT_ID}`);
+    if (viewport.width <= 960) await page.getByRole('button', { name: 'Mở bảng ý tưởng' }).click();
+    const prompt = page.getByPlaceholder('Describe the 3D model you want to create');
+    await prompt.fill('Unsaved conversation draft for the exit flow.');
+    await page.getByRole('button', { name: 'Làm mới lựa chọn' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Rời cuộc trò chuyện?' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Tiếp tục thiết kế' })).toBeFocused();
+
+    const bounds = await dialog.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+    });
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.top).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(viewport.width);
+    expect(bounds.bottom).toBeLessThanOrEqual(viewport.height);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    const continueButton = dialog.getByRole('button', { name: 'Tiếp tục thiết kế' });
+    const saveButton = dialog.getByRole('button', { name: 'Lưu và thoát', exact: true });
+    await continueButton.focus();
+    await continueButton.press('Tab');
+    await expect(saveButton).toBeFocused();
+    await saveButton.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: 'Tiếp tục thiết kế' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(prompt).toHaveValue('Unsaved conversation draft for the exit flow.');
+
+    await page.getByRole('button', { name: 'Làm mới lựa chọn' }).click();
+    await page.getByRole('dialog', { name: 'Rời cuộc trò chuyện?' }).getByRole('button', { name: 'Không lưu và thoát' }).click();
+    await expect(page).toHaveURL(/newChat=/);
+  });
+}
+
+for (const status of [200, 500, 409]) {
+  test(`save-and-exit ${status === 200 ? 'waits for confirmed save' : `keeps the draft open on HTTP ${status}`}`, async ({ page }) => {
+    await installSession(page);
+    const api = await installWorkflowApi(page, { conversationUpdateStatus: status });
+    await page.goto(`/studio?projectId=${PROJECT_ID}`);
+    const prompt = page.getByPlaceholder('Describe the 3D model you want to create');
+    await prompt.fill('Save outcome fixture draft.');
+    await page.getByRole('button', { name: 'Làm mới lựa chọn' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Rời cuộc trò chuyện?' });
+    await dialog.getByRole('button', { name: 'Lưu và thoát', exact: true }).click();
+    const updates = api.calls.filter(call => call.method === 'PUT' && call.path.endsWith('/conversation'));
+    expect(updates).toHaveLength(1);
+    expect(updates[0].idempotencyKey).not.toBe('');
+    expect(updates[0].body).toMatchObject({ expectedRevision: 1, save: true, originalIdea: 'Save outcome fixture draft.' });
+    if (status === 200) {
+      await expect(page).toHaveURL(/newChat=/);
+      await expect(dialog).toHaveCount(0);
+    } else {
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole('alert')).toContainText('Chưa lưu được bản nháp');
+      await expect(prompt).toHaveValue('Save outcome fixture draft.');
+    }
+  });
+}
+
+for (const status of [200, 409]) {
+  test(`persisted discard ${status === 200 ? 'restores the saved revision' : 'keeps the conversation open on conflict'}`, async ({ page }) => {
+    await installSession(page);
+    const api = await installWorkflowApi(page, {
+      discardStatus: status,
+      projectOverrides: { revision: 2, workingRevision: 2, savedRevision: 1 },
+    });
+    await page.goto(`/studio?projectId=${PROJECT_ID}`);
+    await page.getByRole('button', { name: 'Làm mới lựa chọn' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Rời cuộc trò chuyện?' });
+    await dialog.getByRole('button', { name: 'Không lưu và thoát' }).click();
+    const discards = api.calls.filter(call => call.method === 'POST' && call.path.endsWith('/conversation/discard'));
+    expect(discards).toHaveLength(1);
+    expect(discards[0].body).toEqual({ expectedRevision: 2 });
+    if (status === 200) await expect(page).toHaveURL(/newChat=/);
+    else {
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole('alert')).toContainText('thay đổi trên Backend');
+    }
+  });
+}
+
+test('beforeunload blocks a dirty local draft but allows a clean restored conversation', async ({ page }) => {
+  await installSession(page);
+  await installWorkflowApi(page);
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  const cleanUnloadBlocked = await page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    return !window.dispatchEvent(event);
+  });
+  expect(cleanUnloadBlocked).toBe(false);
+  await page.getByPlaceholder('Describe the 3D model you want to create').fill('beforeunload draft');
+  const dirtyUnloadBlocked = await page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    return !window.dispatchEvent(event);
+  });
+  expect(dirtyUnloadBlocked).toBe(true);
+});
+
+test('browser Back to a prior route is blocked while the current project has local edits', async ({ page }) => {
+  await installSession(page);
+  await installWorkflowApi(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('button', { name: 'AI Studio' }).click();
+  await page.getByRole('link', { name: 'Xem và tùy chỉnh mô hình 3D' }).first().click();
+  await expect(page).toHaveURL(/\/studio$/);
+  await page.getByPlaceholder('Describe the 3D model you want to create').fill('Back navigation draft');
+  await page.goBack();
+  await expect(page.getByRole('dialog', { name: 'Rời cuộc trò chuyện?' })).toBeVisible();
+  await expect(page.getByPlaceholder('Describe the 3D model you want to create')).toHaveValue('Back navigation draft');
+});
+
+test('opening another saved project from history asks before discarding the current draft', async ({ page }) => {
+  await installSession(page);
+  const otherProjectId = '99999999-9999-4999-8999-999999999999';
+  await installWorkflowApi(page, {
+    projectHistoryItems: [{
+      projectId: otherProjectId, productType: 'figure', keychainVariant: null, styleId: 'chibi-collectible',
+      inputMode: 'text', originalIdea: 'Historical fixture conversation', status: 'DRAFT',
+      createdAt: STAMP, updatedAt: STAMP, latestReferenceVersionId: null, latestModelVersionId: null,
+    }],
+  });
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  await page.getByPlaceholder('Describe the 3D model you want to create').fill('Keep me while selecting history.');
+  await page.getByRole('button', { name: 'Historical fixture conversation' }).click();
+  await expect(page.getByRole('dialog', { name: 'Rời cuộc trò chuyện?' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`projectId=${PROJECT_ID}`));
+});
+
+test('legacy history HTTP error is shown as an error, not an empty history', async ({ page }) => {
+  await installSession(page);
+  await installWorkflowApi(page, { legacyHistoryStatus: 500 });
+  await page.goto('/studio');
+  await expect(page.getByRole('alert').filter({ hasText: 'lịch sử' })).toBeVisible();
+  await expect(page.getByText('Chưa có mô hình hoàn tất trong tài khoản này.')).toHaveCount(0);
+});
+
+test('empty Studio prepares one stable project revision before reference enqueue', async ({ page }) => {
+  await installSession(page);
+  const api = await installWorkflowApi(page);
+  await page.goto('/studio');
+  await page.getByRole('button', { name: 'Tượng 3D' }).click();
+  await page.getByPlaceholder('Describe the 3D model you want to create').fill('An initial project preparation fixture.');
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
+  await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
+  const createIndex = api.calls.findIndex(call => call.method === 'POST' && call.path === '/api/ai-studio/projects');
+  const referenceIndex = api.calls.findIndex(call => call.method === 'POST' && call.path.endsWith('/references/generate'));
+  expect(createIndex).toBeGreaterThanOrEqual(0);
+  expect(referenceIndex).toBeGreaterThan(createIndex);
+  expect(api.calls[createIndex].idempotencyKey).not.toBe('');
+  expect(api.calls[createIndex].contentType).toContain('multipart/form-data');
+  expect(api.calls[referenceIndex].body).toEqual({ expectedRevision: 1 });
+  expect(api.calls.filter(call => call.method === 'POST' && call.path === '/api/ai-studio/projects')).toHaveLength(1);
+});
+
+test('two synchronous generate click events prepare one project and accept one reference job', async ({ page }) => {
+  await installSession(page);
+  let releaseCreate;
+  let signalCreate;
+  const createStarted = new Promise(resolve => { signalCreate = resolve; });
+  const heldCreate = new Promise(resolve => { releaseCreate = resolve; });
+  const api = await installWorkflowApi(page, {
+    onCreateProject: async (route, _request, projectRecord) => {
+      signalCreate();
+      await heldCreate;
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(projectRecord) });
+    },
+  });
+  await page.goto('/studio');
+  await page.getByRole('button', { name: 'Tượng 3D' }).click();
+  await page.getByPlaceholder('Describe the 3D model you want to create').fill('Double click idempotency fixture.');
+  const generate = page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' });
+  await generate.evaluate(button => {
+    const click = () => button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    click();
+    click();
+  });
+  await createStarted;
+  releaseCreate();
+  await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
+  expect(api.calls.filter(call => call.method === 'POST' && call.path === '/api/ai-studio/projects')).toHaveLength(1);
+  expect(api.calls.filter(call => call.method === 'POST' && call.path.endsWith('/references/generate'))).toHaveLength(1);
+});
+
+test('first-generation IMAGE preparation uploads its source before reference enqueue', async ({ page }) => {
+  await installSession(page);
+  const api = await installWorkflowApi(page);
+  await page.goto('/studio');
+  await page.getByRole('button', { name: 'Tượng 3D' }).click();
+  await page.getByRole('tab', { name: 'Image to 3D' }).click();
+  await page.getByLabel('Choose a PNG, JPEG or WebP reference image').setInputFiles({ name: 'front-reference.png', mimeType: 'image/png', buffer: image });
+  await page.getByPlaceholder('Thêm mô tả cho ảnh (tối đa 4.000 ký tự)').fill('Image preparation fixture.');
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
+  await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
+  const create = api.calls.find(call => call.method === 'POST' && call.path === '/api/ai-studio/projects');
+  const referenceIndex = api.calls.findIndex(call => call.method === 'POST' && call.path.endsWith('/references/generate'));
+  expect(create).toBeTruthy();
+  expect(create.multipartData).toMatchObject({ inputMode: 'image', originalIdea: 'Image preparation fixture.', save: false });
+  expect(create.multipartFields).toContain('data');
+  expect(create.multipartFields).toContain('images');
+  expect(create.multipartFiles).toContain('front-reference.png');
+  expect(create.idempotencyKey).not.toBe('');
+  expect(referenceIndex).toBeGreaterThan(api.calls.indexOf(create));
+  expect(api.calls[referenceIndex].body).toEqual({ expectedRevision: 1 });
+});
+
+test('first-generation MULTI preparation uploads both view files before reference enqueue', async ({ page }) => {
+  await installSession(page);
+  const api = await installWorkflowApi(page);
+  await page.goto('/studio');
+  await page.getByRole('button', { name: 'Tượng 3D' }).click();
+  await page.getByRole('tab', { name: 'Nhiều góc ảnh' }).click();
+  const frontFile = { name: 'front-view.png', mimeType: 'image/png', buffer: image };
+  const backFile = { name: 'back-view.png', mimeType: 'image/png', buffer: image };
+  await page.getByLabel('Choose Trước view').setInputFiles(frontFile);
+  await page.getByLabel('Choose Sau view').setInputFiles(backFile);
+  await expect(page.getByText('Đã chọn 2/8 ảnh.')).toBeVisible();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
+  await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toBeVisible();
+  const create = api.calls.find(call => call.method === 'POST' && call.path === '/api/ai-studio/projects');
+  const referenceIndex = api.calls.findIndex(call => call.method === 'POST' && call.path.endsWith('/references/generate'));
+  expect(create).toBeTruthy();
+  expect(create.multipartData).toMatchObject({ inputMode: 'multi', clientSlots: ['front', 'back'], save: false });
+  expect(create.multipartFields.filter(field => field === 'images')).toHaveLength(2);
+  expect(create.multipartFiles.filter(fileName => fileName !== 'blob')).toEqual(['front-view.png', 'back-view.png']);
+  expect(create.idempotencyKey).not.toBe('');
+  expect(referenceIndex).toBeGreaterThan(api.calls.indexOf(create));
+  expect(api.calls[referenceIndex].body).toEqual({ expectedRevision: 1 });
+});
+
+test('restoring an active job resumes automatic pipeline polling', async ({ page }) => {
+  await installSession(page);
+  const activePipeline = {
+    ...makePipeline('MODEL_GENERATING'),
+    jobs: [{ jobId: JOB_MODEL, stage: 'MODEL_MESH', status: 'PROCESSING', safeErrorCode: null, attemptCount: 1, createdAt: STAMP, updatedAt: STAMP }],
+  };
+  const api = await installWorkflowApi(page, { initialPipeline: activePipeline, projectOverrides: { activeWork: true } });
+  await page.clock.install({ time: new Date(STAMP) });
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  await expect(page.getByRole('list', { name: 'Tiến trình AI Studio' }).getByText('Backend đang tạo model 3D.')).toBeVisible();
+  const pipelineCallsBefore = api.calls.filter(call => call.method === 'GET' && call.path.endsWith('/pipeline')).length;
+  await page.clock.fastForward(8_000);
+  await expect.poll(() => api.calls.filter(call => call.method === 'GET' && call.path.endsWith('/pipeline')).length).toBeGreaterThan(pipelineCallsBefore);
+});
+
+test('restored IMAGE project reloads its owner-scoped source bytes and verifies their digest', async ({ page }) => {
+  await installSession(page);
+  await installWorkflowApi(page, { projectOverrides: {
+    inputMode: 'image', originalIdea: null,
+    inputs: [{ inputId: 'image-input-1', order: 0, mimeType: 'image/png', byteSize: image.byteLength, sha256: imageSha256 }],
+  } });
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  await expect(page.getByRole('img', { name: 'Ảnh tham chiếu đã chọn' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' })).toBeVisible();
+});
+
+test('restored MULTI project reloads each owner-scoped view and preserves its slots', async ({ page }) => {
+  await installSession(page);
+  await installWorkflowApi(page, { projectOverrides: {
+    inputMode: 'multi', originalIdea: 'Restored two-view draft', clientSlots: ['front', 'back'], viewHints: ['front', 'back'],
+    inputs: [
+      { inputId: 'multi-input-front', order: 0, clientSlot: 'front', viewHint: 'front', mimeType: 'image/png', byteSize: image.byteLength, sha256: imageSha256 },
+      { inputId: 'multi-input-back', order: 1, clientSlot: 'back', viewHint: 'back', mimeType: 'image/png', byteSize: image.byteLength, sha256: imageSha256 },
+    ],
+  } });
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  await expect(page.getByText('Đã chọn 2/8 ảnh.')).toBeVisible();
+  await expect(page.getByLabel('Ảnh thu nhỏ các góc nhìn').locator('img')).toHaveCount(2);
+});
+
+test('completion refresh does not replace a newer local conversation draft', async ({ page }) => {
+  await installSession(page);
+  let releaseCompletionRead;
+  let signalCompletionRead;
+  const completionReadStarted = new Promise(resolve => { signalCompletionRead = resolve; });
+  const heldCompletionRead = new Promise(resolve => { releaseCompletionRead = resolve; });
+  await installWorkflowApi(page, {
+    initialApprovedModel: true,
+    onProjectGet: async (route, _request, count, projectRecord) => {
+      if (count === 2) {
+        signalCompletionRead();
+        await heldCompletionRead;
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(projectRecord) });
+    },
+  });
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  await completionReadStarted;
+  const prompt = page.getByPlaceholder('Describe the 3D model you want to create');
+  await prompt.fill('Newer draft during completion reconciliation.');
+  releaseCompletionRead();
+  await expect(prompt).toHaveValue('Newer draft during completion reconciliation.');
+});
+
+test('model generation is unavailable for an older approved reference version', async ({ page }) => {
+  await installSession(page);
+  const pipeline = {
+    ...makePipeline('REFERENCES_APPROVED'),
+    referenceVersions: [
+      makeReferenceVersion({ status: 'APPROVED', views: ['front', 'left', 'right', 'back'], versionId: REFERENCE_V1, versionNumber: 1 }),
+      makeReferenceVersion({ status: 'APPROVED', views: ['front', 'left', 'right', 'back'], versionId: REFERENCE_V2, versionNumber: 2, parentVersionId: REFERENCE_V1 }),
+    ],
+  };
+  await installWorkflowApi(page, { initialPipeline: pipeline });
+  await page.goto(`/studio?projectId=${PROJECT_ID}`);
+  const sourceSelect = page.getByRole('combobox', { name: 'Phiên bản ảnh tham chiếu' });
+  await expect(sourceSelect).toHaveValue(REFERENCE_V2);
+  await sourceSelect.selectOption(REFERENCE_V1);
+  await expect(page.getByRole('button', { name: 'Tạo model 3D' })).toHaveCount(0);
+  await sourceSelect.selectOption(REFERENCE_V2);
+  await expect(page.getByRole('button', { name: 'Tạo model 3D' })).toBeVisible();
 });
 
 test('a pending workflow mutation from one account cannot reveal its response after owner change', async ({ page }) => {
@@ -707,7 +1085,7 @@ test('a pending workflow mutation from one account cannot reveal its response af
   } });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await commandStarted;
   await page.evaluate(() => {
     const token = `e30.${btoa(JSON.stringify({ exp: 4102444800 }))}.WORKFLOW_B`;
@@ -737,7 +1115,7 @@ test('a pending workflow mutation cannot carry project data into a different pro
   } });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await commandStarted;
   await page.evaluate(projectId => {
     history.pushState({}, '', `/studio?projectId=${projectId}`);
@@ -757,7 +1135,7 @@ test('an invalid model artifact stays out of the Viewer and blocks model approva
   const api = await installWorkflowApi(page, { onModelArtifact: route => route.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from('not-a-glb') }) });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' }).click();
   await page.getByRole('button', { name: 'Tạo model 3D' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Artifact từ Backend không phải GLB v2 hợp lệ' })).toBeVisible();
@@ -772,7 +1150,7 @@ test('a missing model artifact is reported and cannot be approved', async ({ pag
   const api = await installWorkflowApi(page, { onModelArtifact: route => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ code: 'TEST_ONLY_NOT_FOUND' }) }) });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' }).click();
   await page.getByRole('button', { name: 'Tạo model 3D' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Chưa tải được artifact GLB từ Backend.' })).toBeVisible();
@@ -786,7 +1164,7 @@ test('MIME-valid corrupt reference bytes block approval', async ({ page }) => {
   await installWorkflowApi(page, { invalidReferenceBytes: true });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await expect(page.getByText('Một hoặc nhiều ảnh tham chiếu chưa thể đọc an toàn.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toHaveCount(0);
 });
@@ -796,7 +1174,7 @@ test('reference SHA-256 mismatch against version and slot metadata blocks approv
   await installWorkflowApi(page, { mismatchReferenceHash: true });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await expect(page.getByText('Một hoặc nhiều ảnh tham chiếu chưa thể đọc an toàn.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' })).toHaveCount(0);
 });
@@ -806,7 +1184,7 @@ test('GLB with a valid header but degenerate mesh geometry cannot be approved', 
   await installWorkflowApi(page, { onModelArtifact: route => route.fulfill({ status: 200, contentType: 'model/gltf-binary', body: glbV2([0, 0, 0, 0, 0, 0, 0, 0, 0]) }) });
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto(`/studio?projectId=${PROJECT_ID}`);
-  await page.getByRole('button', { name: 'Tạo ảnh tham chiếu' }).click();
+  await page.getByRole('button', { name: 'Tạo bộ ảnh tham chiếu' }).click();
   await page.getByRole('button', { name: 'Duyệt ảnh tham chiếu' }).click();
   await page.getByRole('button', { name: 'Tạo model 3D' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Artifact từ Backend không phải GLB v2 hợp lệ' })).toBeVisible();

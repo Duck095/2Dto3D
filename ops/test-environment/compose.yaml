@@ -1,0 +1,56 @@
+name: 2dto3d-test-environment
+
+services:
+  postgres:
+    image: postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
+    container_name: 2dto3d-test-pg16
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    labels:
+      com.2dto3d.environment: test
+      com.2dto3d.task: SYS-DB-TEST-FOUNDATION-01
+      com.2dto3d.component: postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_admin_password
+    ports:
+      - "127.0.0.1:${TEST_DB_PORT:-55433}:5432"
+    volumes:
+      - test_data:/var/lib/postgresql/data
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=40
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=64MB
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+secrets:
+  postgres_admin_password:
+    file: ${TEST_ENV_ROOT:?Run Initialize-TestEnvironment.ps1 first}/secrets/postgres-admin-password.txt
+
+volumes:
+  test_data:
+    name: 2dto3d-test-pg16-data
+    labels:
+      com.2dto3d.environment: test
+      com.2dto3d.task: SYS-DB-TEST-FOUNDATION-01

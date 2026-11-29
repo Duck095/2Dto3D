@@ -387,12 +387,14 @@ class MediaAssetLifecycleServiceTest {
 
     private MediaUploadResult result(MediaUploadIntent intent) {
         String publicId = intent.publicId();
-        String folder = intent.mediaKind() == MediaKind.IMAGE ? "image" : "raw";
+        String folder = intent.resourceType();
         String format = intent.mediaKind() == MediaKind.IMAGE ? "png" : "glb";
         String suffix = intent.mediaKind() == MediaKind.IMAGE ? ".png" : "";
+        String deliveryPath = "authenticated".equals(intent.deliveryType())
+                ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/";
         return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud", "provider-asset-" + intent.mediaAssetId(),
-                publicId, intent.mediaKind(), folder, "upload", format,  intent.mediaKind() == MediaKind.IMAGE ? 3L : 12L,
-                1L, "https://res.cloudinary.com/test-cloud/" + folder + "/upload/v1/" + publicId + suffix);
+                publicId, intent.mediaKind(), folder, intent.deliveryType(), format,  intent.mediaKind() == MediaKind.IMAGE ? 3L : 12L,
+                1L, "https://res.cloudinary.com/test-cloud/" + folder + deliveryPath + publicId + suffix);
     }
 
     @TestConfiguration(proxyBeanMethods = false)

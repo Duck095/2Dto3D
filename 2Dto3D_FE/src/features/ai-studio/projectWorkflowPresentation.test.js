@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import test from 'node:test';
 import {
+    getReferenceViewSetIssue,
     normalizeProjectTimeline,
     validateDesignModelArtifactBlob,
     validateDesignReferenceImageBlob,
@@ -30,6 +31,13 @@ const event = (eventId, extra = {}) => ({
     safeErrorCode: null,
     referenceViews: [],
     ...extra,
+});
+
+test('pending and failed reference versions do not report missing or duplicate views prematurely', () => {
+    assert.equal(getReferenceViewSetIssue({ status: 'GENERATING', availableViews: [] }), null);
+    assert.equal(getReferenceViewSetIssue({ status: 'FAILED', availableViews: [] }), null);
+    assert.match(getReferenceViewSetIssue({ status: 'READY_FOR_REVIEW', availableViews: [] }), /thiếu góc|trùng/i);
+    assert.match(getReferenceViewSetIssue({ status: 'APPROVED', availableViews: ['front', 'front', 'right', 'back'] }), /thiếu góc|trùng/i);
 });
 
 test('Timeline normalization preserves Backend version lineage and ordered reference view metadata', () => {

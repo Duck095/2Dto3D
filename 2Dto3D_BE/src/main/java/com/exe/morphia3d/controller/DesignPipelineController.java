@@ -7,6 +7,8 @@ import com.exe.morphia3d.feature.FeatureGate;
 import com.exe.morphia3d.security.UserPrincipal;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -18,8 +20,17 @@ public class DesignPipelineController {
     private final DesignPipelineCommandService commands;
     private final DesignPipelineStatusService statusService;
     private final FeatureGate featureGate;
-    public DesignPipelineController(DesignPipelineCommandService commands, DesignPipelineStatusService statusService, FeatureGate featureGate) {
+    private final DesignModelOperationService modelOperations;
+    public record FinalDesignCommand(UUID modelVersionId, String idempotencyKey) { }
+    @Autowired
+    public DesignPipelineController(DesignPipelineCommandService commands, DesignPipelineStatusService statusService,
+                                    FeatureGate featureGate, ObjectProvider<DesignModelOperationService> modelOperations) {
         this.commands = commands; this.statusService = statusService; this.featureGate = featureGate;
+        this.modelOperations = modelOperations.getIfAvailable();
+    }
+    public DesignPipelineController(DesignPipelineCommandService commands, DesignPipelineStatusService statusService,
+                                    FeatureGate featureGate) {
+        this(commands, statusService, featureGate, null);
     }
 
     @GetMapping("/pipeline")
@@ -35,8 +46,9 @@ public class DesignPipelineController {
             @Valid @RequestBody(required = false) ReferenceGenerationCommand command,
             @RequestHeader("Idempotency-Key") String key, @AuthenticationPrincipal UserPrincipal principal) {
         requireCustomer(principal);
-        ReferenceGenerationCommand value = command == null ? new ReferenceGenerationCommand(null, null) : command;
-        return commands.enqueueReferences(principal.getId(), projectId, key, value.viewSlot(), value.revisionFeedback());
+        ReferenceGenerationCommand value = command == null ? new ReferenceGenerationCommand(null, null, null, null) : command;
+        return commands.enqueueReferences(principal.getId(), projectId, key, value.viewSlot(), value.sourceReferenceVersionId(),
+                value.revisionFeedback(), value.expectedRevision());
     }
 
     @PostMapping("/references/{versionId}/approval")
@@ -62,6 +74,23 @@ public class DesignPipelineController {
             @RequestHeader("Idempotency-Key") String key, @AuthenticationPrincipal UserPrincipal principal) {
         requireCustomer(principal);
         return commands.approveModel(principal.getId(), projectId, modelVersionId, command.decision(), command.feedback(), key);
+    }
+
+    @PostMapping("/models/{sourceModelVersionId}/operations")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public DesignModelOperationService.OperationAccepted operateModel(@PathVariable UUID projectId,
+            @PathVariable UUID sourceModelVersionId, @Valid @RequestBody DesignModelOperationService.OperationCommand command,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        requireCustomer(principal);
+        return modelOperations.enqueue(principal.getId(), projectId, sourceModelVersionId, command);
+    }
+
+    @PostMapping("/final-design")
+    public DesignModelOperationService.FinalDesignResponse finalizeDesign(@PathVariable UUID projectId,
+            @Valid @RequestBody FinalDesignCommand command, @AuthenticationPrincipal UserPrincipal principal) {
+        requireCustomer(principal);
+        if (command == null || command.modelVersionId() == null) throw new DesignProjectException("DESIGN_FINALIZATION_INVALID");
+        return modelOperations.finalizeDesign(principal.getId(), projectId, command.modelVersionId(), command.idempotencyKey());
     }
 
     private void requireCustomer(UserPrincipal principal) {

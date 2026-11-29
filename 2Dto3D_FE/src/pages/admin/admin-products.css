@@ -94,9 +94,13 @@
 .admin-catalog-color-list > li { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.5rem; padding: .4rem .6rem; border: 1px solid #e6e3ef; border-radius: .65rem; background: #fff; }
 .admin-catalog-color-options { display: flex; flex-wrap: wrap; gap: .65rem 1rem; min-width: 0; margin: 0; padding: .8rem; border: 1px solid #e6e3ef; border-radius: .7rem; }
 .admin-catalog-color-options legend { padding: 0 .25rem; color: #49445d; font-size: .85rem; font-weight: 700; }
-.admin-catalog-color-options label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; font-size: .85rem; }
+.admin-catalog-color-options__list { display: flex; flex-wrap: wrap; gap: .55rem; width: 100%; }
+.admin-catalog-color-options__list label { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.5rem; padding: .35rem .55rem; border: 1px solid #e6e3ef; border-radius: .65rem; background: #fff; font-size: .85rem; }
+.admin-catalog-color-options__list code { color: #6d687d; font-size: .72rem; }
 .admin-catalog-color-options input { width: 1rem; height: 1rem; accent-color: #5138a0; }
 .admin-catalog-color-options p { margin: 0; color: #6d687d; font-size: .85rem; }
+.admin-color-preview { display: flex; align-items: center; gap: .55rem; min-height: 2.8rem; padding: .4rem .65rem; border: 1px solid #e6e3ef; border-radius: .65rem; background: #fff; }
+.admin-color-preview code { margin-left: auto; color: #6d687d; font-size: .78rem; }
 .admin-mesh-config { display: grid; gap: .85rem; margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid #e6e3ef; }
 .admin-mesh-config h4 { margin: 0; }
 .admin-mesh-config__reload,

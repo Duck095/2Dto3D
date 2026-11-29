@@ -1,18 +1,21 @@
 import { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useReducer, useCallback } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { approveAIStudioProjectModel, approveAIStudioProjectReference, createAIGeneration, createAIStudioProject, generateAIStudioProjectModel, generateAIStudioProjectReferences, getAIGeneration, getAIGenerationHistory, getAIStudioProject, getAIStudioProjectHistory, getAIStudioProjectInputContent, getAIStudioProjectModelArtifact, getAIStudioProjectModelPrintReadiness, getAIStudioProjectPipeline, getAIStudioProjectReferenceView, getAIStudioProjectTimeline } from '../services/aiStudioService';
+import { approveAIStudioProjectModel, approveAIStudioProjectReference, createAIStudioProject, createAIStudioModelOperation, discardAIStudioProjectConversation, finalizeAIStudioDesign, generateAIStudioProjectModel, generateAIStudioProjectReferences, getAIGeneration, getAIGenerationHistory, getAIStudioColorPalette, getAIStudioProject, getAIStudioProjectHistory, getAIStudioProjectInputContent, getAIStudioProjectModelArtifact, getAIStudioProjectModelPrintReadiness, getAIStudioProjectPipeline, getAIStudioProjectReferenceView, getAIStudioProjectTimeline, updateAIStudioProjectConversation } from '../services/aiStudioService';
 import { API_ROUTES } from '../config/apiRoutes.js';
+import { config } from '../app/config.js';
 import { getStudioInputMode } from '../features/ai-studio/inputMode';
-import { createGenerationResultsState, createPrintDraftFromGeneration, generationResultsReducer, generationSubmissionReducer, getGenerationOwnerKey, getGenerationResultsForOwner, initialGenerationSubmissionState, resolveGenerationResponse } from '../features/ai-studio/generationPresentation';
-import { buildImageDesignProjectRequest, buildMultiDesignProjectRequest, buildTextDesignProjectRequest, claimDesignProjectSave, classifyDesignProjectIdempotencyRecord, classifyDesignProjectRequestError, createDesignProjectIdempotencyRecord, createMultiDesignProjectIdempotencyRecord, getCreatedDesignProjectId, getDesignProjectRequestFingerprint, getDesignProjectStateForOwner, getImageContentSha256, getMultiDesignProjectRequestFingerprint, hasMatchingProjectInputBlob, parseDesignProjectIdempotencyRecord, releaseDesignProjectSave, resolveDesignProject } from '../features/ai-studio/projectPresentation.js';
-import { classifyPipelineReadError, getPipelineJobFailureMessage, getPipelineStatusLabel, getProjectPipelineStateForOwner, hasActivePipelineJobs, MAX_AUTOMATIC_PIPELINE_READS, normalizeProjectPipeline, PIPELINE_POLL_INTERVAL_MS, shouldContinuePipelinePolling } from '../features/ai-studio/pipelinePresentation.js';
+import { createGenerationResultsState, generationResultsReducer, generationSubmissionReducer, getGenerationOwnerKey, getGenerationResultsForOwner, initialGenerationSubmissionState, resolveGenerationResponse } from '../features/ai-studio/generationPresentation';
+import { buildImageDesignProjectRequest, buildMultiDesignProjectRequest, buildTextDesignProjectRequest, claimDesignProjectSave, classifyDesignProjectIdempotencyRecord, classifyDesignProjectRequestError, createDesignProjectIdempotencyRecord, createMultiDesignProjectIdempotencyRecord, getCreatedDesignProjectId, getDesignProjectStateForOwner, getImageContentSha256, getMultiDesignProjectRequestFingerprint, hasMatchingProjectInputBlob, parseDesignProjectIdempotencyRecord, releaseDesignProjectSave, resolveDesignProject } from '../features/ai-studio/projectPresentation.js';
+import { classifyPipelineReadError, getDefaultModelVersion, getPipelineJobFailureMessage, getPipelineStatusLabel, getProjectPipelineStateForOwner, getReferenceGenerationBlockReason, hasActivePipelineJobs, MAX_AUTOMATIC_PIPELINE_READS, normalizeProjectPipeline, PIPELINE_POLL_INTERVAL_MS, shouldContinuePipelinePolling } from '../features/ai-studio/pipelinePresentation.js';
 import { classifyProjectHistoryError, getProjectHistoryStateForOwner, mergeDesignProjectHistoryPages, normalizeDesignProjectHistoryPage, PROJECT_HISTORY_PAGE_SIZE } from '../features/ai-studio/projectHistoryPresentation.js';
 import { getOrCreateDesignCommandKey, markDesignCommandKeyOutcome } from '../features/ai-studio/designCommandIdempotency.js';
-import { getDesignReferenceViewMetadata, hasCompleteReferenceViewSlots, normalizeProjectTimeline, validateDesignModelArtifactBlob, validateDesignReferenceImageBlob } from '../features/ai-studio/projectWorkflowPresentation.js';
+import { buildAIStudioDraftSnapshot, buildPersistedAIStudioDraftSnapshot, buildReferenceRevisionCommand, classifyConversationLifecycle, getReferenceRevisionEligibility, shouldProtectConversationExit } from '../features/ai-studio/conversationLifecycle.js';
+import { getDesignReferenceViewMetadata, getReferenceViewSetIssue, hasCompleteReferenceViewSlots, normalizeProjectTimeline, validateDesignModelArtifactBlob, validateDesignReferenceImageBlob } from '../features/ai-studio/projectWorkflowPresentation.js';
 import { normalizeAIStudioPrintReadiness } from '../features/ai-studio/printReadinessPresentation.js';
+import { getConfirmedSplitPreviewParts, isConfirmedSplitOutput } from '../features/ai-studio/modelOperationsPresentation.js';
 import { validateStudioImage } from '../features/ai-studio/uploadValidation';
-import { getStudioApiInputMode, initialViewerCustomizationState, viewerCustomizationReducer, viewerCustomizationToPrintDraftOptions } from '../features/ai-studio/studioPresentation.js';
+import { initialViewerCustomizationState, viewerCustomizationReducer } from '../features/ai-studio/studioPresentation.js';
 import AIStudioWorkspace from './AIStudioWorkspace.jsx';
 import './ai-studio.css';
 
@@ -175,9 +178,6 @@ export default function AIStudioPage() {
         const nextInputMode = getStudioInputMode(location.search, editDraft);
         if (nextInputMode !== inputMode) updateProjectInput(setInputMode, nextInputMode);
     }, [location.search, editDraft]);
-    const [showPrintNameDialog, setShowPrintNameDialog] = useState(false);
-    const [printProductName, setPrintProductName] = useState('');
-    const [printDraftError, setPrintDraftError] = useState('');
     const [pendingOwnerReadyKey, setPendingOwnerReadyKey] = useState(undefined);
     const [activeJobId, setActiveJobId] = useState(null);
     const uploadedObjectUrlRef = useRef(null);
@@ -192,7 +192,6 @@ export default function AIStudioPage() {
     const [generationMessageOwnerKey, setGenerationMessageOwnerKey] = useState(generationSessionKey);
     const [genError, setGenError] = useState('');
     const [genStatus, setGenStatus] = useState('');
-    const generationInFlightOwnersRef = useRef(new Set());
     const generationRequestRef = useRef(null);
     const projectCreateRequestRef = useRef(null);
     const projectReadRequestRef = useRef(null);
@@ -201,16 +200,19 @@ export default function AIStudioPage() {
     const projectInFlightOwnersRef = useRef(new Set());
     const projectIdempotencyKeysRef = useRef(new Map());
     const projectInputRevisionRef = useRef(0);
-    const [projectInputRevision, setProjectInputRevision] = useState(0);
-    const [preparedMultiIdentity, setPreparedMultiIdentity] = useState(null);
     const projectOwnerKeyRef = useRef(generationSessionKey);
     const previousProjectOwnerKeyRef = useRef(persistedGenerationOwnerKey);
     projectOwnerKeyRef.current = generationSessionKey;
     const [projectSavingOwnerKey, setProjectSavingOwnerKey] = useState(null);
     const [projectReadRevision, setProjectReadRevision] = useState(0);
     const [projectState, setProjectState] = useState({ ownerKey: null, phase: 'idle', projectId: '', project: null, message: '' });
+    const [exitError, setExitError] = useState('');
+    const exitContinueButtonRef = useRef(null);
+    const exitNavigationBypassRef = useRef(false);
     const [projectHistoryState, setProjectHistoryState] = useState({ ownerKey: null, phase: 'idle', items: [], page: -1, size: PROJECT_HISTORY_PAGE_SIZE, totalElements: 0, totalPages: 0, last: true, loadingMore: false, message: '', pageError: '' });
     const [projectHistoryReloadRevision, setProjectHistoryReloadRevision] = useState(0);
+    const [legacyHistoryReloadRevision, setLegacyHistoryReloadRevision] = useState(0);
+    const [legacyHistoryState, setLegacyHistoryState] = useState({ ownerKey: null, phase: 'idle', message: '' });
     const projectHistoryStateRef = useRef(projectHistoryState);
     const projectHistoryOwnerKeyRef = useRef(generationSessionKey);
     const projectHistoryInitialRequestRef = useRef(null);
@@ -219,7 +221,10 @@ export default function AIStudioPage() {
     projectHistoryStateRef.current = projectHistoryState;
     projectHistoryOwnerKeyRef.current = generationSessionKey;
     const visibleProjectHistoryState = getProjectHistoryStateForOwner(projectHistoryState, generationSessionKey);
+    const visibleLegacyHistoryState = legacyHistoryState.ownerKey === generationSessionKey
+        ? legacyHistoryState : { ownerKey: generationSessionKey, phase: 'idle', message: '' };
     const projectIdFromUrl = new URLSearchParams(location.search).get('projectId')?.trim() || '';
+    const newConversationKey = new URLSearchParams(location.search).get('newChat')?.trim() || '';
     const projectIdFromUrlRef = useRef(projectIdFromUrl);
     projectIdFromUrlRef.current = projectIdFromUrl;
     const [pipelineReadRevision, setPipelineReadRevision] = useState(0);
@@ -235,8 +240,11 @@ export default function AIStudioPage() {
     const [printReadinessState, setPrintReadinessState] = useState({ ownerKey: null, projectId: '', modelVersionId: '', phase: 'idle', data: null, message: '' });
     const [printReadinessReadRevision, setPrintReadinessReadRevision] = useState(0);
     const [workflowCommandState, setWorkflowCommandState] = useState({ ownerKey: null, projectId: '', phase: 'idle', operation: '', message: '' });
+    const [shopColorPaletteState, setShopColorPaletteState] = useState({ ownerKey: null, projectId: '', phase: 'idle', colors: [], message: '' });
     const workflowMutationRequestRef = useRef(null);
     const workflowMutationInFlightRef = useRef(false);
+    const colorPaletteRequestRef = useRef(null);
+    const referenceStartInFlightRef = useRef(false);
     const selectedReferenceVersionIdRef = useRef(selectedReferenceVersionId);
     const selectedModelVersionIdRef = useRef(selectedModelVersionId);
     const isSavingProject = projectSavingOwnerKey === generationSessionKey;
@@ -254,10 +262,13 @@ export default function AIStudioPage() {
     const modelVersions = visiblePipeline?.modelVersions || [];
     const latestReferenceVersion = referenceVersions.at(-1) || null;
     const latestModelVersion = modelVersions.at(-1) || null;
+    const approvedModelVersionId = modelVersions.find((version) => version.status === 'APPROVED')?.modelVersionId || '';
     const selectedReferenceVersion = referenceVersions.find((version) => version.versionId === selectedReferenceVersionId)
         || (!selectedReferenceVersionId ? latestReferenceVersion : null);
     const selectedModelVersion = modelVersions.find((version) => version.modelVersionId === selectedModelVersionId)
-        || (!selectedModelVersionId ? latestModelVersion : null);
+        || (!selectedModelVersionId ? getDefaultModelVersion(modelVersions) : null);
+    const selectedSplitPreviewParts = getConfirmedSplitPreviewParts(selectedModelVersion, visiblePipeline?.operations);
+    const selectedIsConfirmedSplitOutput = isConfirmedSplitOutput(selectedModelVersion, visiblePipeline?.operations);
     selectedReferenceVersionIdRef.current = selectedReferenceVersion?.versionId || '';
     selectedModelVersionIdRef.current = selectedModelVersion?.modelVersionId || '';
     const visibleReferenceViewState = referenceViewState.ownerKey === generationSessionKey
@@ -281,6 +292,15 @@ export default function AIStudioPage() {
     const visibleWorkflowCommandState = workflowCommandState.ownerKey === generationSessionKey && workflowCommandState.projectId === confirmedProjectId
         ? workflowCommandState
         : { ownerKey: generationSessionKey, projectId: confirmedProjectId, phase: 'idle', operation: '', message: '' };
+    const visibleShopColorPaletteState = shopColorPaletteState.ownerKey === generationSessionKey && shopColorPaletteState.projectId === confirmedProjectId
+        ? shopColorPaletteState
+        : { ownerKey: generationSessionKey, projectId: confirmedProjectId, phase: 'idle', colors: [], message: '' };
+    useLayoutEffect(() => {
+        colorPaletteRequestRef.current?.abort();
+        colorPaletteRequestRef.current = null;
+        setShopColorPaletteState({ ownerKey: generationSessionKey, projectId: confirmedProjectId, phase: 'idle', colors: [], message: '' });
+        return () => colorPaletteRequestRef.current?.abort();
+    }, [confirmedProjectId, generationSessionKey]);
     useLayoutEffect(() => {
         const pending = workflowMutationRequestRef.current;
         if (pending && (pending.projectId !== projectIdFromUrl || pending.ownerKey !== generationSessionKey)) {
@@ -302,57 +322,46 @@ export default function AIStudioPage() {
                     uploads: Object.entries(multiViews).map(([slotId, upload]) => ({ slotId, ...upload })),
                 })
                 : { error: 'mode', data: null };
-    const currentMultiContentFingerprint = inputMode === 'multi' && currentProjectRequest.data
-        && currentProjectRequest.uploads?.every((upload) => typeof upload.sha256 === 'string' && upload.sha256)
-        ? JSON.stringify(currentProjectRequest.uploads.map(({ slotId, sha256 }) => ({ slotId, sha256 })))
-        : null;
-    const currentMultiRequestDataKey = inputMode === 'multi' && currentProjectRequest.data
-        ? JSON.stringify(currentProjectRequest.data)
-        : '';
-    const currentProjectContentFingerprint = inputMode === 'image'
-        ? imageContentSha256
-        : inputMode === 'multi' ? currentMultiContentFingerprint : null;
-    const storedProjectRequestState = readStoredProjectRequest(persistedGenerationOwnerKey, projectIdempotencyKeysRef.current);
-    const multiIdentityMatchesRequest = inputMode === 'multi'
-        && preparedMultiIdentity?.ownerKey === generationSessionKey
-        && preparedMultiIdentity.revision === projectInputRevisionRef.current
-        && preparedMultiIdentity.fingerprint === visibleProjectState.requestFingerprint;
-    const matchesUnresolvedProjectRequest = Boolean(currentProjectRequest.data
-        && (inputMode !== 'image' || (uploadedFile && imageContentSha256))
-        && (inputMode !== 'multi' || currentMultiContentFingerprint)
-        && visibleProjectState.requestFingerprint
-        && (inputMode === 'multi'
-            ? multiIdentityMatchesRequest
-            : getDesignProjectRequestFingerprint(currentProjectRequest.data, currentProjectContentFingerprint) === visibleProjectState.requestFingerprint));
-    const canRetryProject = visibleProjectState.phase === 'indeterminate' && matchesUnresolvedProjectRequest;
-    const requiresManualProjectReconciliation = storedProjectRequestState.classification === 'unknown'
-        || (inputMode === 'multi' && ['legacy-fnv', 'legacy-multi-v2'].includes(storedProjectRequestState.classification));
-    const canSaveProject = isProjectAuthenticated
-        && !requiresManualProjectReconciliation
-        && (visibleProjectState.phase !== 'indeterminate' || matchesUnresolvedProjectRequest);
-    const projectReconciliationMessage = getProjectReconciliationMessage(storedProjectRequestState.classification);
-    const idempotencyKeysRef = useRef(new Map());
+    const currentDraftSnapshot = buildAIStudioDraftSnapshot({
+        inputMode, productType, keychainVariant, styleId: style, originalIdea: textPrompt,
+        inputSha256s: inputMode === 'image'
+            ? (uploadedFile ? [imageContentSha256 || `pending:${uploadedFile.size}:${uploadedFile.lastModified}`] : [])
+            : inputMode === 'multi'
+                ? (currentProjectRequest.uploads || []).map(({ slotId, sha256 }) => ({ slotId, sha256 }))
+                : [],
+    });
+    const currentDraftSnapshotRef = useRef(currentDraftSnapshot);
+    currentDraftSnapshotRef.current = currentDraftSnapshot;
+    const completionRefreshKeyRef = useRef('');
+    const persistedDraftSnapshot = buildPersistedAIStudioDraftSnapshot(visibleProject);
+    const conversationLifecycle = classifyConversationLifecycle({
+        project: visibleProject,
+        snapshot: currentDraftSnapshot,
+        savedSnapshot: persistedDraftSnapshot,
+        pipeline: visiblePipeline,
+    });
+    const shouldProtectExit = shouldProtectConversationExit(conversationLifecycle);
+    const blocker = useBlocker(useCallback(({ currentLocation, nextLocation }) => {
+        if (exitNavigationBypassRef.current) return false;
+        const locationChanged = currentLocation.pathname !== nextLocation.pathname
+            || currentLocation.search !== nextLocation.search
+            || currentLocation.hash !== nextLocation.hash;
+        return locationChanged && shouldProtectExit;
+    }, [shouldProtectExit]));
+    useEffect(() => {
+        exitNavigationBypassRef.current = false;
+    }, [location.key]);
+    useEffect(() => {
+        if (!shouldProtectExit) return undefined;
+        const warnBeforeUnload = (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+        };
+        window.addEventListener('beforeunload', warnBeforeUnload);
+        return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+    }, [shouldProtectExit]);
     const generationOwnerKeyRef = useRef(generationSessionKey);
     generationOwnerKeyRef.current = generationSessionKey;
-
-    useEffect(() => {
-        if (inputMode !== 'multi' || !currentProjectRequest.data || !currentMultiContentFingerprint) {
-            setPreparedMultiIdentity(null);
-            return undefined;
-        }
-        const ownerKey = generationSessionKey;
-        const revision = projectInputRevisionRef.current;
-        let active = true;
-        const imageHashes = currentProjectRequest.uploads.map(({ slotId, sha256 }) => ({ slotId, sha256 }));
-        getMultiDesignProjectRequestFingerprint(currentProjectRequest.data, imageHashes).then((fingerprint) => {
-            if (!active || projectInputRevisionRef.current !== revision || projectOwnerKeyRef.current !== ownerKey) return;
-            setPreparedMultiIdentity({ ownerKey, revision, fingerprint });
-        }).catch(() => {
-            if (!active || projectInputRevisionRef.current !== revision || projectOwnerKeyRef.current !== ownerKey) return;
-            setPreparedMultiIdentity(null);
-        });
-        return () => { active = false; };
-    }, [inputMode, currentMultiContentFingerprint, currentMultiRequestDataKey, generationSessionKey, projectInputRevision]);
 
     const visibleGenError = generationMessageOwnerKey === generationSessionKey ? genError : '';
     const visibleGenStatus = generationMessageOwnerKey === generationSessionKey ? genStatus : '';
@@ -375,18 +384,21 @@ export default function AIStudioPage() {
         dispatchGenerationResults({ type: 'reset-owner', ownerKey: generationSessionKey });
         setGenerationMessageOwnerKey(generationSessionKey);
         setGenError('');
-        setShowPrintNameDialog(false);
-        setPrintProductName('');
-        setPrintDraftError('');
         setGenStatus('');
         setPendingOwnerReadyKey(generationSessionKey);
 
-        if (!user || !persistedGenerationOwnerKey) return () => { };
+        if (!user || !persistedGenerationOwnerKey) {
+            setLegacyHistoryState({ ownerKey: generationSessionKey, phase: 'auth-required', message: 'Đăng nhập để xem lịch sử generation cũ.' });
+            return () => { };
+        }
         const controller = new AbortController();
+        setLegacyHistoryState({ ownerKey: generationSessionKey, phase: 'loading', message: 'Đang tải lịch sử generation cũ…' });
         getAIGenerationHistory(0, 50, { signal: controller.signal }).then(response => {
-            if (generationOwnerKeyRef.current !== generationSessionKey) return;
-            const rows = Array.isArray(response?.content) ? response.content : Array.isArray(response) ? response : [];
+            if (controller.signal.aborted || generationOwnerKeyRef.current !== generationSessionKey) return;
+            if (!Array.isArray(response?.content)) throw new Error('Backend chưa trả về danh sách legacy history hợp lệ.');
+            const rows = response.content;
             dispatchGenerationResults({ type: 'history-loaded', ownerKey: generationSessionKey, history: rows });
+            setLegacyHistoryState({ ownerKey: generationSessionKey, phase: 'ready', message: '' });
             const pending = rows.find(item => ['PENDING', 'PROCESSING'].includes(String(item?.status || '').toUpperCase()));
             if (pending?.id) {
                 setActiveJobId(pending.id);
@@ -395,10 +407,11 @@ export default function AIStudioPage() {
             }
         }).catch(() => {
             if (controller.signal.aborted || generationOwnerKeyRef.current !== generationSessionKey) return;
+            setLegacyHistoryState({ ownerKey: generationSessionKey, phase: 'error', message: 'Chưa tải được lịch sử generation cũ từ Backend. Thử lại để kiểm tra trạng thái thực tế.' });
             setGenStatus('Chưa tải được lịch sử tạo mô hình. Có thể thử lại bằng cách mở lại trang.');
         });
         return () => controller.abort();
-    }, [authLoading, generationOwnerKey, generationSessionKey, persistedGenerationOwnerKey]);
+    }, [authLoading, generationOwnerKey, generationSessionKey, legacyHistoryReloadRevision, persistedGenerationOwnerKey]);
 
     useEffect(() => {
         projectHistoryInitialRequestRef.current?.abort();
@@ -647,6 +660,40 @@ export default function AIStudioPage() {
     }, [authLoading, generationSessionKey, persistedGenerationOwnerKey, projectIdFromUrl, projectReadRevision, user]);
 
     useEffect(() => {
+        if (!confirmedProjectId || visiblePipeline?.projectStatus !== 'COMPLETED' || !approvedModelVersionId) return undefined;
+        const ownerKey = generationSessionKey;
+        const projectId = confirmedProjectId;
+        const refreshKey = `${projectId}:${approvedModelVersionId}`;
+        if (completionRefreshKeyRef.current === refreshKey) return undefined;
+        completionRefreshKeyRef.current = refreshKey;
+        const controller = new AbortController();
+        getAIStudioProject(projectId, { signal: controller.signal }).then((response) => {
+            if (controller.signal.aborted || projectOwnerKeyRef.current !== ownerKey
+                || projectIdFromUrlRef.current !== projectId) return;
+            const refreshedProject = resolveDesignProject(response, projectId);
+            if (!refreshedProject) return;
+            const refreshedSnapshot = buildPersistedAIStudioDraftSnapshot(refreshedProject);
+            setProjectState((current) => {
+                if (current.projectId !== projectId || currentDraftSnapshotRef.current !== refreshedSnapshot) return current;
+                return {
+                    ...current,
+                    phase: 'loaded',
+                    project: refreshedProject,
+                    message: 'Backend đã xác nhận model được duyệt và conversation hoàn tất.',
+                };
+            });
+            setProjectHistoryReloadRevision((revision) => revision + 1);
+        }).catch(() => {
+            if (!controller.signal.aborted && projectOwnerKeyRef.current === ownerKey
+                && projectIdFromUrlRef.current === projectId) {
+                completionRefreshKeyRef.current = '';
+                setWorkflowCommandState({ ownerKey, projectId, phase: 'uncertain', operation: 'completion-refresh', message: 'Pipeline đã xác nhận hoàn tất; chưa tải lại được conversation và lịch sử. Có thể thử đọc lại.' });
+            }
+        });
+        return () => controller.abort();
+    }, [approvedModelVersionId, confirmedProjectId, generationSessionKey, pipelineReadRevision, visiblePipeline?.projectStatus]);
+
+    useEffect(() => {
         if (authLoading || !user || !persistedGenerationOwnerKey || !confirmedProjectId) {
             setPipelineState({ ownerKey: generationSessionKey, projectId: '', phase: 'idle', pipeline: null, message: '', automaticReadCount: 0, pollingStopped: null });
             return undefined;
@@ -847,8 +894,26 @@ export default function AIStudioPage() {
         const isCurrentRequest = () => !controller.signal.aborted
             && projectOwnerKeyRef.current === requestOwnerKey
             && projectIdFromUrlRef.current === projectId;
-        if (!hasCompleteReferenceViewSlots(version.availableViews)) {
-            setReferenceViewState({ ownerKey: requestOwnerKey, projectId, versionId: version.versionId, phase: 'invalid', items: [], message: 'Phiên bản ảnh tham chiếu thiếu góc hoặc có góc bị trùng; không thể duyệt.' });
+        if (version.status === 'GENERATING') {
+            const latestReferenceJob = [...(visiblePipeline?.jobs || [])].reverse()
+                .find((job) => job.stage === 'REFERENCE_IMAGE');
+            const isQueued = visiblePipeline?.projectStatus === 'REFERENCES_QUEUED'
+                || latestReferenceJob?.status === 'PENDING';
+            setReferenceViewState({ ownerKey: requestOwnerKey, projectId, versionId: version.versionId, phase: 'pending', items: [],
+                message: `${isQueued ? 'Ảnh tham chiếu đang chờ worker xử lý.' : 'Backend đang tạo ảnh tham chiếu.'} Các góc ảnh sẽ xuất hiện sau khi phiên bản sẵn sàng.` });
+            return undefined;
+        }
+        if (version.status === 'FAILED') {
+            setReferenceViewState({ ownerKey: requestOwnerKey, projectId, versionId: version.versionId, phase: 'failed', items: [], message: 'Backend báo tạo ảnh tham chiếu thất bại; chưa có bộ ảnh để xem hoặc duyệt.' });
+            return undefined;
+        }
+        if (!['READY_FOR_REVIEW', 'APPROVED', 'CHANGES_REQUESTED'].includes(version.status)) {
+            setReferenceViewState({ ownerKey: requestOwnerKey, projectId, versionId: version.versionId, phase: 'idle', items: [], message: '' });
+            return undefined;
+        }
+        const viewSetIssue = getReferenceViewSetIssue(version);
+        if (viewSetIssue) {
+            setReferenceViewState({ ownerKey: requestOwnerKey, projectId, versionId: version.versionId, phase: 'invalid', items: [], message: viewSetIssue });
             return undefined;
         }
         if (['idle', 'loading'].includes(visibleTimelineState.phase)) {
@@ -901,7 +966,7 @@ export default function AIStudioPage() {
             controller.abort();
             createdUrls.forEach((url) => URL.revokeObjectURL(url));
         };
-    }, [authLoading, confirmedProjectId, generationSessionKey, persistedGenerationOwnerKey, selectedReferenceVersion?.versionId, selectedReferenceViewSignature, visibleTimelineState.phase, visibleTimeline?.events, user]);
+    }, [authLoading, confirmedProjectId, generationSessionKey, persistedGenerationOwnerKey, selectedReferenceVersion?.versionId, selectedReferenceVersion?.status, selectedReferenceViewSignature, visiblePipeline?.projectStatus, visiblePipeline?.jobs, visibleTimelineState.phase, visibleTimeline?.events, user]);
 
     useEffect(() => {
         const model = selectedModelVersion;
@@ -1111,8 +1176,6 @@ export default function AIStudioPage() {
 
     function invalidateProjectInput() {
         projectInputRevisionRef.current += 1;
-        setProjectInputRevision(projectInputRevisionRef.current);
-        setPreparedMultiIdentity(null);
     }
 
     function updateProjectInput(setter, value) {
@@ -1219,12 +1282,7 @@ export default function AIStudioPage() {
         dispatchViewerCustomization({ type: 'viewer-change', customization });
     }
 
-    const apiInputMode = getStudioApiInputMode(inputMode);
-    const hasInput = apiInputMode === 'text'
-        ? textPrompt.trim().length > 0
-        : apiInputMode === 'image' && Boolean(uploadedImg);
-
-    async function handleSaveProject() {
+    async function handleSaveProject({ save = true, shouldNavigate = true } = {}) {
         if (authLoading) return;
         if (!user || !persistedGenerationOwnerKey) {
             setProjectState({ ownerKey: generationSessionKey, phase: 'auth-required', projectId: '', project: null, message: 'Vui lòng đăng nhập để lưu dự án vào tài khoản của bạn.' });
@@ -1266,7 +1324,59 @@ export default function AIStudioPage() {
         };
         if (request.error) {
             setProjectState({ ownerKey: generationSessionKey, phase: 'validation-error', projectId: '', project: null, message: validationMessages[request.error] });
-            return;
+            return null;
+        }
+        request.data = { ...request.data, save };
+
+        if (projectIdFromUrl && !confirmedProjectId) {
+            setProjectState({ ...visibleProjectState, phase: 'loading', message: 'Đang khôi phục conversation đã chọn. Chưa tạo project khác.' });
+            return null;
+        }
+
+        if (confirmedProjectId && visibleProject) {
+            const expectedRevision = visibleProject.revision;
+            if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+                setProjectState({ ...visibleProjectState, phase: 'error', message: 'Backend không trả về revision token hợp lệ; chưa thể cập nhật dự án an toàn.' });
+                return null;
+            }
+            if (currentDraftSnapshot === persistedDraftSnapshot
+                && (!save || visibleProject.workingRevision === visibleProject.savedRevision)) return visibleProject;
+            const payload = { ...request.data, expectedRevision };
+            const ownerKey = generationSessionKey;
+            const projectId = confirmedProjectId;
+            const controller = new AbortController();
+            projectCreateRequestRef.current?.abort();
+            projectCreateRequestRef.current = controller;
+            setProjectSavingOwnerKey(ownerKey);
+            setProjectState({ ...visibleProjectState, phase: 'saving', message: save ? 'Đang lưu bản nháp vào Backend…' : 'Đang đồng bộ bản nháp với Pipeline…' });
+            let command = null;
+            try {
+                command = await getOrCreateDesignCommandKey(
+                    window.sessionStorage, ownerKey, projectId, `conversation-update-${save ? 'saved' : 'working'}`, payload,
+                );
+                if (controller.signal.aborted || projectOwnerKeyRef.current !== ownerKey) return null;
+                if (!command.key) throw new Error('Không thể xác minh khóa idempotency của bản nháp.');
+                const files = inputMode === 'multi' ? request.files : inputMode === 'image' ? [uploadedFile] : [];
+                const response = await updateAIStudioProjectConversation(projectId, payload, files, command.key, { signal: controller.signal });
+                if (controller.signal.aborted || projectOwnerKeyRef.current !== ownerKey) return null;
+                const updatedProject = resolveDesignProject(response, projectId);
+                if (!updatedProject) throw new Error('Backend chưa trả về conversation/revision hợp lệ sau cập nhật.');
+                markDesignCommandKeyOutcome(window.sessionStorage, command, 'accepted');
+                setProjectState({ ownerKey, phase: 'loaded', projectId, project: updatedProject, sourceImageAvailable: inputMode === 'image', sourceMultiFilesAvailable: inputMode === 'multi', message: save ? 'Đã lưu bản nháp theo revision Backend xác nhận.' : 'Đã đồng bộ bản nháp theo revision Backend xác nhận.' });
+                setProjectHistoryReloadRevision((revision) => revision + 1);
+                return updatedProject;
+            } catch (error) {
+                if (controller.signal.aborted || projectOwnerKeyRef.current !== ownerKey) return null;
+                const status = error?.response?.status;
+                if (command && [400, 401, 403, 404, 409, 422].includes(status)) markDesignCommandKeyOutcome(window.sessionStorage, command, 'rejected');
+                setProjectState({ ...visibleProjectState, phase: status === 409 ? 'conflict' : 'error', message: status === 409
+                    ? 'Bản nháp đã thay đổi ở Backend. Hãy đọc lại lịch sử trước khi thử lại.'
+                    : getProjectErrorMessage(error, 'save') });
+                return null;
+            } finally {
+                if (projectCreateRequestRef.current === controller) projectCreateRequestRef.current = null;
+                if (projectOwnerKeyRef.current === ownerKey) setProjectSavingOwnerKey(null);
+            }
         }
         const accountKey = persistedGenerationOwnerKey;
         const storageKey = `2dto3d.ai-studio.project-idempotency:${accountKey}`;
@@ -1282,7 +1392,7 @@ export default function AIStudioPage() {
                 project: null,
                 message: getProjectReconciliationMessage(savedState.classification),
             });
-            return;
+            return null;
         }
         const requestContentFingerprint = inputMode === 'image'
             ? imageContentSha256
@@ -1294,9 +1404,9 @@ export default function AIStudioPage() {
             : null;
         if (inputMode === 'multi' && requestImageHashes.some(({ sha256 }) => !/^[a-f0-9]{64}$/.test(sha256 || ''))) {
             setProjectState({ ownerKey: generationSessionKey, phase: 'validation-error', projectId: '', project: null, message: 'Đang chuẩn bị nội dung ảnh MULTI. Vui lòng đợi rồi thử lại.' });
-            return;
+            return null;
         }
-        if (!claimDesignProjectSave(projectInFlightOwnersRef.current, generationOwnerKey)) return;
+        if (!claimDesignProjectSave(projectInFlightOwnersRef.current, generationOwnerKey)) return null;
 
         const requestSessionKey = generationSessionKey;
         const requestOwnerKey = generationOwnerKey;
@@ -1335,25 +1445,33 @@ export default function AIStudioPage() {
             const projectId = getCreatedDesignProjectId(response);
             if (!projectId) {
                 setProjectState({ ownerKey: requestSessionKey, phase: 'indeterminate', projectId: '', project: null, requestFingerprint: keyRecord.fingerprint, message: 'Backend đã phản hồi nhưng chưa trả về Project ID hợp lệ. Giữ nguyên khóa để gửi lại an toàn.' });
-                return;
+                return null;
             }
 
+            const createdProject = resolveDesignProject(response, projectId);
+            if (!createdProject) {
+                setProjectState({ ownerKey: requestSessionKey, phase: 'indeterminate', projectId: '', project: null, requestFingerprint: keyRecord.fingerprint, message: 'Backend đã nhận project ID nhưng chưa trả về conversation hợp lệ. Giữ nguyên khóa để xử lý an toàn.' });
+                return null;
+            }
             projectIdempotencyKeysRef.current.delete(accountKey);
             try { window.sessionStorage.removeItem(storageKey); } catch { /* The completed project ID is now available in the URL. */ }
-            setProjectState({ ownerKey: requestSessionKey, phase: 'loading', projectId, project: null, message: 'Backend đã nhận yêu cầu lưu. Đang đọc lại dự án…' });
+            setProjectState({ ownerKey: requestSessionKey, phase: 'loaded', projectId, project: createdProject, sourceImageAvailable: inputMode === 'image', sourceMultiFilesAvailable: inputMode === 'multi', message: save ? 'Đã lưu dự án theo xác nhận Backend.' : 'Đã chuẩn bị conversation theo revision Backend xác nhận.' });
             localProjectIdRef.current = projectId;
             localProjectImageSha256Ref.current = inputMode === 'image' ? imageContentSha256 : null;
             localProjectMultiFingerprintRef.current = inputMode === 'multi' ? requestContentFingerprint : null;
-            setProjectReadRevision((revision) => revision + 1);
             setProjectHistoryReloadRevision((revision) => revision + 1);
-            const search = new URLSearchParams(location.search);
-            search.set('projectId', projectId);
-            navigate({ pathname: location.pathname, search: `?${search.toString()}`, hash: location.hash }, { replace: true });
+            if (shouldNavigate) {
+                const search = new URLSearchParams(location.search);
+                search.set('projectId', projectId);
+                exitNavigationBypassRef.current = true;
+                navigate({ pathname: location.pathname, search: `?${search.toString()}`, hash: location.hash }, { replace: true });
+            }
+            return createdProject;
         } catch (error) {
             if (controller.signal.aborted || projectOwnerKeyRef.current !== requestSessionKey) return;
             if (!createRequestSent) {
                 setProjectState({ ownerKey: requestSessionKey, phase: 'validation-error', projectId: '', project: null, message: 'Không thể xác minh an toàn dấu vân tay ảnh MULTI. Yêu cầu chưa được gửi; hãy thử lại khi trình duyệt hỗ trợ Web Crypto.' });
-                return;
+                return null;
             }
             const classification = classifyDesignProjectRequestError(error);
             if (classification.outcome === 'rejected') {
@@ -1368,6 +1486,7 @@ export default function AIStudioPage() {
                 requestFingerprint: classification.outcome === 'indeterminate' ? keyRecord.fingerprint : null,
                 message: getProjectErrorMessage(error, 'save'),
             });
+            return null;
         } finally {
             releaseDesignProjectSave(projectInFlightOwnersRef.current, requestOwnerKey);
             if (projectCreateRequestRef.current === controller) projectCreateRequestRef.current = null;
@@ -1412,104 +1531,27 @@ export default function AIStudioPage() {
     }
 
     async function handleGenerate() {
-        if (!pendingOwnerReady || generationInFlightOwnersRef.current.has(generationOwnerKey)) return;
-        if (!user) {
-            setGenError('Vui lòng đăng nhập để tạo và lưu mô hình vào tài khoản của bạn.');
-            return;
-        }
-        if (!activeJobId && !apiInputMode) {
-            setGenError('Backend hiện hỗ trợ mô tả văn bản hoặc một ảnh tham chiếu; nhiều góc nhìn chưa được hỗ trợ.');
-            return;
-        }
-        if (!activeJobId && !hasInput) {
-            setGenError(inputMode === 'text' ? 'Vui lòng nhập mô tả mô hình.' : 'Vui lòng tải lên một hình ảnh.');
-            return;
-        }
-
-        const requestOwnerKey = generationSessionKey;
-        const requestGuardKey = generationOwnerKey;
-        generationInFlightOwnersRef.current.add(requestGuardKey);
-        const controller = new AbortController();
-        generationRequestRef.current?.abort();
-        generationRequestRef.current = controller;
-        dispatchGeneration({ type: 'submit' });
-        setGenerationMessageOwnerKey(requestOwnerKey);
-        setGenError('');
-        setGenStatus('');
-
-        let trackingJobId = activeJobId;
-        try {
-            if (activeJobId) {
-                dispatchGeneration({ type: 'track' });
+        if (activeJobId) {
+            if (!pendingOwnerReady) return;
+            const requestOwnerKey = generationSessionKey;
+            const controller = new AbortController();
+            generationRequestRef.current?.abort();
+            generationRequestRef.current = controller;
+            dispatchGeneration({ type: 'track' });
+            setGenError('');
+            try {
                 await trackGeneration(activeJobId, requestOwnerKey, controller);
-                return;
+            } catch (error) {
+                if (!controller.signal.aborted && generationOwnerKeyRef.current === requestOwnerKey) {
+                    setGenError(getErrorMessage(error));
+                    dispatchGeneration({ type: 'pending' });
+                }
+            } finally {
+                if (generationRequestRef.current === controller) generationRequestRef.current = null;
             }
-
-            const data = { prompt: textPrompt, style, inputMode: apiInputMode };
-            let imageFile = null;
-            if (inputMode === 'image' && uploadedImg) {
-                const localImage = await fetch(uploadedImg, { signal: controller.signal });
-                const blob = await localImage.blob();
-                imageFile = new File([blob], 'input.png', { type: blob.type });
-            }
-            if (generationOwnerKeyRef.current !== requestOwnerKey) return;
-
-            const storageKey = persistedGenerationOwnerKey
-                ? `2dto3d.ai-studio.idempotency:${persistedGenerationOwnerKey}` : null;
-            let idempotencyKey = idempotencyKeysRef.current.get(requestGuardKey);
-            if (!idempotencyKey && storageKey) {
-                try { idempotencyKey = window.sessionStorage.getItem(storageKey); } catch { idempotencyKey = null; }
-            }
-            if (!idempotencyKey) idempotencyKey = createIdempotencyKey();
-            idempotencyKeysRef.current.set(requestGuardKey, idempotencyKey);
-            try { if (storageKey) window.sessionStorage.setItem(storageKey, idempotencyKey); } catch { /* Keep the key in memory. */ }
-
-            const result = await createAIGeneration(data, imageFile, idempotencyKey, { signal: controller.signal });
-            if (generationOwnerKeyRef.current !== requestOwnerKey) return;
-            const resolution = resolveGenerationResponse(result);
-            if (resolution.state === 'pending' && result?.id) {
-                setActiveJobId(result.id);
-                trackingJobId = result.id;
-                idempotencyKeysRef.current.delete(requestGuardKey);
-                try { if (storageKey) window.sessionStorage.removeItem(storageKey); } catch { /* Job id is now server-owned. */ }
-                setGenStatus(`Đã nhận yêu cầu ${result.id}. Đang theo dõi trạng thái Backend.`);
-                await trackGeneration(result.id, requestOwnerKey, controller);
-                return;
-            }
-            if (resolution.state === 'completed') {
-                setActiveJobId(null);
-                dispatchGenerationResults({ type: 'completed', ownerKey: requestOwnerKey, generation: resolution.generation });
-                dispatchGeneration({ type: 'completed' });
-                resetCustomization(resolution.generation);
-                idempotencyKeysRef.current.delete(requestGuardKey);
-                try { if (storageKey) window.sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable storage. */ }
-                return;
-            }
-            throw new Error('Backend không trả về một generation job hợp lệ.');
-        } catch (error) {
-            if (controller.signal.aborted || generationOwnerKeyRef.current !== requestOwnerKey) return;
-            const response = error?.response?.data;
-            if (response?.accepted === false) {
-                const storageKey = persistedGenerationOwnerKey
-                    ? `2dto3d.ai-studio.idempotency:${persistedGenerationOwnerKey}` : null;
-                idempotencyKeysRef.current.delete(requestGuardKey);
-                try { if (storageKey) window.sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable storage. */ }
-                setActiveJobId(null);
-                dispatchGeneration({ type: 'failed' });
-                setGenStatus('');
-            } else if (trackingJobId) {
-                dispatchGeneration({ type: 'pending' });
-                setActiveJobId(trackingJobId);
-                setGenStatus(`Chưa tải được trạng thái yêu cầu ${trackingJobId}. Chọn “Theo dõi mô hình” để thử lại.`);
-            } else {
-                dispatchGeneration({ type: 'indeterminate' });
-                setGenStatus('Chưa xác nhận được yêu cầu. Chọn “Gửi lại an toàn” để gửi lại cùng khóa idempotency.');
-            }
-            setGenError(getErrorMessage(error));
-        } finally {
-            generationInFlightOwnersRef.current.delete(requestGuardKey);
-            if (generationRequestRef.current === controller) generationRequestRef.current = null;
+            return;
         }
+        return handleStartReferenceGeneration();
     }
 
     function handleSelectGeneration(item) {
@@ -1593,14 +1635,16 @@ export default function AIStudioPage() {
         payload,
         send,
         validateResponse,
+        commandProjectId = confirmedProjectId,
+        allowPreparingProject = false,
         versionId = '',
         acceptedVersionField = '',
         acceptedMessage,
     }) {
-        if (!isProjectAuthenticated || !confirmedProjectId || visibleProjectState.phase !== 'loaded') return;
+        if (!isProjectAuthenticated || !commandProjectId || (!allowPreparingProject && visibleProjectState.phase !== 'loaded')) return;
         if (workflowMutationInFlightRef.current) return;
         const ownerKey = generationSessionKey;
-        const projectId = confirmedProjectId;
+        const projectId = commandProjectId;
         const controller = new AbortController();
         const request = { ownerKey, projectId, versionId, controller };
         workflowMutationRequestRef.current = request;
@@ -1633,7 +1677,7 @@ export default function AIStudioPage() {
             if (controller.signal.aborted
                 || workflowMutationRequestRef.current !== request
                 || projectOwnerKeyRef.current !== ownerKey
-                || projectIdFromUrlRef.current !== projectId
+                || (!allowPreparingProject && projectIdFromUrlRef.current !== projectId)
                 || !selectedVersionStillMatches) return;
 
             if (!validateResponse(response)) {
@@ -1652,7 +1696,8 @@ export default function AIStudioPage() {
             const acceptedVersionId = acceptedVersionField && response?.[acceptedVersionField];
             if (operation.startsWith('references-generate') && isBackendUuid(acceptedVersionId)) {
                 setSelectedReferenceVersionId(acceptedVersionId);
-            } else if (operation.startsWith('models-generate') && isBackendUuid(acceptedVersionId)) {
+            } else if ((operation.startsWith('models-generate') || operation.startsWith('model-operation'))
+                && isBackendUuid(acceptedVersionId)) {
                 setSelectedModelVersionId(acceptedVersionId);
             }
             setWorkflowCommandState({
@@ -1666,7 +1711,7 @@ export default function AIStudioPage() {
             setTimelineReadRevision((revision) => revision + 1);
         } catch (error) {
             if (controller.signal.aborted || workflowMutationRequestRef.current !== request
-                || projectOwnerKeyRef.current !== ownerKey || projectIdFromUrlRef.current !== projectId) return;
+                || projectOwnerKeyRef.current !== ownerKey || (!allowPreparingProject && projectIdFromUrlRef.current !== projectId)) return;
             const status = error?.response?.status;
             const errorCode = error?.response?.data?.code;
             if (request.command && ([400, 401, 403, 404, 422, 429].includes(status)
@@ -1690,20 +1735,152 @@ export default function AIStudioPage() {
         }
     }
 
-    function handleGenerateReferences({ viewSlot = null, revisionFeedback = null } = {}) {
-        const payload = { viewSlot, revisionFeedback };
+    function handleGenerateReferences({ sourceReferenceVersionId = null, revisionFeedback = null, project = visibleProject, prepared = false } = {}) {
+        const expectedRevision = project?.revision;
+        const payload = sourceReferenceVersionId
+            ? buildReferenceRevisionCommand({ sourceReferenceVersionId, revisionFeedback, expectedRevision })
+            : (Number.isSafeInteger(expectedRevision) ? { expectedRevision } : null);
+        if (!payload) {
+            setWorkflowCommandState({ ownerKey: generationSessionKey, projectId: confirmedProjectId, phase: 'error', operation: 'references-generate', message: 'Chưa có project revision hợp lệ hoặc phiên bản nguồn chỉnh sửa chưa đủ điều kiện.' });
+            return Promise.resolve(null);
+        }
         const nextVersionNumber = (latestReferenceVersion?.versionNumber || 0) + 1;
+        const commandProjectId = project?.projectId || confirmedProjectId;
         return runDesignProjectCommand({
             operation: 'references-generate-v' + nextVersionNumber,
             payload,
-            send: (key, options) => generateAIStudioProjectReferences(confirmedProjectId, payload, key, options),
+            commandProjectId,
+            allowPreparingProject: prepared,
+            send: (key, options) => generateAIStudioProjectReferences(commandProjectId, payload, key, options),
             validateResponse: (response) => isBackendUuid(response?.jobId)
                 && isBackendUuid(response?.versionId)
                 && response.projectStatus === 'REFERENCES_QUEUED',
             acceptedVersionField: 'versionId',
-            acceptedMessage: 'Backend đã xếp lệnh tạo ảnh tham chiếu. HTTP 202 chưa đồng nghĩa ảnh đã hoàn tất.',
+            acceptedMessage: sourceReferenceVersionId
+                ? 'Backend đã xếp lệnh tạo bộ bốn ảnh mới từ phiên bản nguồn đã chọn. HTTP 202 chưa đồng nghĩa ảnh đã hoàn tất.'
+                : 'Backend đã xếp lệnh tạo bộ ảnh tham chiếu. HTTP 202 chưa đồng nghĩa ảnh đã hoàn tất.',
         });
     }
+
+    async function handleStartReferenceGeneration() {
+        if (workflowMutationInFlightRef.current || referenceStartInFlightRef.current || !pendingOwnerReady) return;
+        if (projectIdFromUrl && !confirmedProjectId) {
+            setGenError('Đang khôi phục conversation đã chọn. Hãy đợi rồi thử lại.');
+            return;
+        }
+        const generationBlockReason = getReferenceGenerationBlockReason(confirmedProjectId, visiblePipeline);
+        if (generationBlockReason) {
+            setGenError(generationBlockReason);
+            return;
+        }
+        referenceStartInFlightRef.current = true;
+        if (!user || !persistedGenerationOwnerKey) {
+            setGenError('Vui lòng đăng nhập để bắt đầu Design Project.');
+            referenceStartInFlightRef.current = false;
+            return;
+        }
+        try {
+            setGenError('');
+            setGenStatus('Đang chuẩn bị conversation trước khi gửi lệnh tạo ảnh…');
+            const project = await handleSaveProject({ save: false, shouldNavigate: true });
+            if (!project) return;
+            await handleGenerateReferences({ project, prepared: !confirmedProjectId });
+        } finally {
+            referenceStartInFlightRef.current = false;
+            setGenStatus('');
+        }
+    }
+
+    function handleRequestNewConversation() {
+        const search = new URLSearchParams(location.search);
+        search.delete('projectId');
+        search.delete('mode');
+        search.set('newChat', createIdempotencyKey());
+        navigate({ pathname: location.pathname, search: `?${search.toString()}`, hash: '' });
+    }
+
+    function handleContinueEditing() {
+        setExitError('');
+        if (blocker.state === 'blocked') blocker.reset();
+    }
+
+    async function refreshProjectHistoryBeforeExit() {
+        const ownerKey = generationSessionKey;
+        const response = await getAIStudioProjectHistory(0, PROJECT_HISTORY_PAGE_SIZE);
+        if (projectHistoryOwnerKeyRef.current !== ownerKey) throw new Error('Tài khoản đã thay đổi trước khi lịch sử được cập nhật.');
+        const page = normalizeDesignProjectHistoryPage(response, 0, PROJECT_HISTORY_PAGE_SIZE);
+        if (!page) throw new Error('Backend chưa trả về danh sách lịch sử hợp lệ.');
+        setProjectHistoryState({
+            ownerKey,
+            phase: 'ready',
+            items: page.content,
+            page: page.page,
+            size: page.size,
+            totalElements: page.totalElements,
+            totalPages: page.totalPages,
+            last: page.last,
+            loadingMore: false,
+            message: '',
+            pageError: '',
+        });
+    }
+
+    async function handleSaveAndExit() {
+        if (blocker.state !== 'blocked') return;
+        setExitError('');
+        const saved = await handleSaveProject({ save: true, shouldNavigate: false });
+        if (!saved) {
+            setExitError('Chưa lưu được bản nháp. Nội dung vẫn còn trong Studio; hãy sửa lỗi hoặc thử lại.');
+            return;
+        }
+        try {
+            await refreshProjectHistoryBeforeExit();
+        } catch {
+            setExitError('Bản nháp đã được lưu, nhưng chưa thể cập nhật lịch sử. Hãy thử lại trước khi rời cuộc trò chuyện.');
+            return;
+        }
+        blocker.proceed();
+    }
+
+    async function handleDiscardAndExit() {
+        if (blocker.state !== 'blocked') return;
+        setExitError('');
+        const project = visibleProject;
+        if (project?.projectId && project.workingRevision !== project.savedRevision) {
+            const controller = new AbortController();
+            try {
+                const response = await discardAIStudioProjectConversation(project.projectId, project.revision, { signal: controller.signal });
+                const restored = resolveDesignProject(response, project.projectId);
+                if (!restored) throw new Error('Backend chưa xác nhận bản nháp đã hoàn nguyên.');
+                setProjectState({ ownerKey: generationSessionKey, phase: 'loaded', projectId: project.projectId, project: restored, message: 'Bản nháp làm việc đã được hoàn nguyên theo xác nhận Backend.' });
+                await refreshProjectHistoryBeforeExit();
+            } catch (error) {
+                setExitError(error?.response?.status === 409
+                    ? 'Bản nháp đã thay đổi trên Backend. Đang giữ cuộc trò chuyện mở để đọc lại.'
+                    : getProjectErrorMessage(error, 'read'));
+                return;
+            }
+        }
+        blocker.proceed();
+    }
+
+    useEffect(() => {
+        if (!newConversationKey) return;
+        setInputMode('text');
+        setProductType(null);
+        setKeychainVariant('ordinary');
+        setStyle('Realistic');
+        setTextPrompt('');
+        clearUploadedFile();
+        clearMultiViews();
+        localProjectIdRef.current = null;
+        localProjectImageSha256Ref.current = null;
+        localProjectMultiFingerprintRef.current = null;
+        setSelectedReferenceVersionId('');
+        setSelectedModelVersionId('');
+        setReferenceViewState({ ownerKey: generationSessionKey, projectId: '', versionId: '', phase: 'idle', items: [], message: '' });
+        dispatchGenerationResults({ type: 'reset-preview', ownerKey: generationSessionKey });
+    }, [newConversationKey]);
 
     function handleApproveReferences(versionId, decision, feedback = '') {
         const payload = { decision, feedback };
@@ -1753,6 +1930,80 @@ export default function AIStudioPage() {
         });
     }
 
+    function handleStartModelOperation(sourceModelVersionId, { operationType, instructions, options = {} } = {}) {
+        if (!config.features.aiStudioAdvancedOperations) return;
+        if (!['RETEXTURE', 'SPLIT', 'REPAIR'].includes(operationType) || !isBackendUuid(sourceModelVersionId)) return;
+        const payload = { operationType, instructions: instructions || '', options, confirmedPaidOperation: true };
+        return runDesignProjectCommand({
+            operation: `model-operation-${operationType.toLowerCase()}-${sourceModelVersionId}`,
+            payload,
+            versionId: sourceModelVersionId,
+            send: (key, requestOptions) => createAIStudioModelOperation(
+                confirmedProjectId,
+                sourceModelVersionId,
+                { ...payload, idempotencyKey: key },
+                key,
+                requestOptions,
+            ),
+            validateResponse: (response) => isBackendUuid(response?.operationId)
+                && ['PENDING', 'PROCESSING'].includes(response?.status)
+                && response?.sourceModelVersionId === sourceModelVersionId
+                && (response?.outputModelVersionId == null || isBackendUuid(response.outputModelVersionId)),
+            acceptedVersionField: 'outputModelVersionId',
+            acceptedMessage: 'Backend đã xếp thao tác hậu xử lý. Chưa có request provider nào được xác nhận hoàn tất; theo dõi job trong Lịch sử.',
+        });
+    }
+
+    function handleFinalizeDesign(modelVersionId) {
+        if (!config.features.aiStudioAdvancedOperations) return;
+        if (!isBackendUuid(modelVersionId)) return;
+        const payload = { modelVersionId };
+        return runDesignProjectCommand({
+            operation: `final-design-${modelVersionId}`,
+            payload,
+            versionId: modelVersionId,
+            send: (key, requestOptions) => finalizeAIStudioDesign(
+                confirmedProjectId,
+                { modelVersionId, idempotencyKey: key },
+                key,
+                requestOptions,
+            ),
+            validateResponse: (response) => response?.modelVersionId === modelVersionId
+                && ['PASS', 'NEEDS_FIX', 'FAIL', 'UNAVAILABLE'].includes(response?.printabilityState)
+                && typeof response?.artifactSha256 === 'string' && /^[0-9a-f]{64}$/i.test(response.artifactSha256)
+                && typeof response?.finalizedAt === 'string' && Number.isFinite(Date.parse(response.finalizedAt)),
+            acceptedMessage: 'Thiết kế đã được lưu theo xác nhận Backend. Có thể mở lại từ Lịch sử.',
+        });
+    }
+
+    async function handleLoadShopColorPalette() {
+        if (!confirmedProjectId || !isProjectAuthenticated
+            || ['loading', 'ready'].includes(visibleShopColorPaletteState.phase)) return;
+        colorPaletteRequestRef.current?.abort();
+        const controller = new AbortController();
+        colorPaletteRequestRef.current = controller;
+        const requestOwnerKey = generationSessionKey;
+        const requestProjectId = confirmedProjectId;
+        setShopColorPaletteState({ ownerKey: requestOwnerKey, projectId: requestProjectId, phase: 'loading', colors: [], message: 'Đang đọc bảng màu cửa hàng…' });
+        try {
+            const result = await getAIStudioColorPalette({ signal: controller.signal });
+            if (controller.signal.aborted || projectOwnerKeyRef.current !== requestOwnerKey
+                || projectIdFromUrlRef.current !== requestProjectId) return;
+            if (!Array.isArray(result)) throw new Error('Invalid color palette response');
+            const colors = result.filter((color) => Number.isSafeInteger(color?.colorId) && color.colorId > 0
+                && typeof color.name === 'string' && color.name.trim()
+                && typeof color.hexCode === 'string' && /^#[\da-f]{6}$/i.test(color.hexCode))
+                .map(({ colorId, name, hexCode }) => ({ colorId, name: name.trim(), hexCode: hexCode.toLowerCase() }));
+            setShopColorPaletteState({ ownerKey: requestOwnerKey, projectId: requestProjectId, phase: 'ready', colors, message: '' });
+        } catch {
+            if (controller.signal.aborted || projectOwnerKeyRef.current !== requestOwnerKey
+                || projectIdFromUrlRef.current !== requestProjectId) return;
+            setShopColorPaletteState({ ownerKey: requestOwnerKey, projectId: requestProjectId, phase: 'error', colors: [], message: 'Chưa đọc được bảng màu cửa hàng. Bạn vẫn có thể nhập mô tả phối màu.' });
+        } finally {
+            if (colorPaletteRequestRef.current === controller) colorPaletteRequestRef.current = null;
+        }
+    }
+
     function cancelMutationForSelectedVersion(versionId) {
         const pending = workflowMutationRequestRef.current;
         if (!pending || pending.versionId !== versionId) return;
@@ -1778,35 +2029,10 @@ export default function AIStudioPage() {
         setSelectedModelVersionId(modelVersionId);
     }
 
-    function requestPrintPreparation() {
-        if (!isGenerated || !selectedGeneration) return;
-        setPrintDraftError('');
-        setPrintProductName(selectedGeneration.title || '');
-        setShowPrintNameDialog(true);
-    }
-
-    function openPrintPreparation() {
-        if (!isGenerated || !selectedGeneration) return;
-        const printDraft = createPrintDraftFromGeneration(selectedGeneration, {
-            productName: printProductName,
-            ...viewerCustomizationToPrintDraftOptions(viewerCustomization),
-        });
-        if (!printDraft) {
-            setPrintDraftError('Chưa thể chuyển sang Print Quote vì phản hồi chưa có model URL và kích thước hợp lệ.');
-            return;
-        }
-
-        setShowPrintNameDialog(false);
-        navigate('/print-quote', {
-            state: {
-                printDraft: printDraft,
-            },
-        });
-    }
-
     return (
         <div className="ai-studio-page-shell">
             <AIStudioWorkspace
+                advancedModelOperationsEnabled={config.features.aiStudioAdvancedOperations}
                 inputMode={inputMode}
                 setInputMode={(value) => updateProjectInput(setInputMode, value)}
                 productType={productType}
@@ -1847,39 +2073,38 @@ export default function AIStudioPage() {
                                 partDefinitions={selectedGeneration.parts}
                                 onCustomizationChange={handleViewerCustomizationChange}
                                 allowDownload={false}
-                                onEditModel={({ prompt, imageDataUrl }) => {
-                                    updateProjectInput(setInputMode, imageDataUrl ? 'image' : 'text');
-                                    updateProjectInput(setTextPrompt, prompt);
-                                    releaseUploadedObjectUrl();
-                                    setUploadedImg(imageDataUrl);
-                                    dispatchGenerationResults({ type: 'reset-preview', ownerKey: generationSessionKey });
-                                }}
+                                allowAiEdit={false}
                             />
                         </Suspense>
                     </div>
                 ) : null}
                 genError={visibleGenError}
                 genStatus={visibleGenStatus}
-                onGenerate={handleGenerate}
+                onGenerate={handleStartReferenceGeneration}
                 isGenerating={isGenerating}
                 activeJobId={isGenerationPending ? activeJobId : null}
                 requestConfirmed={Boolean(activeJobId || selectedGeneration)}
                 requestIndeterminate={generationSubmission.status === 'pending' && !activeJobId}
                 historyItems={sessionHistory}
+                legacyHistoryState={visibleLegacyHistoryState}
+                onRetryLegacyHistory={() => setLegacyHistoryReloadRevision((revision) => revision + 1)}
                 onSelectGeneration={handleSelectGeneration}
                 projectHistoryState={visibleProjectHistoryState}
                 currentProjectId={projectIdFromUrl}
+                conversationKey={newConversationKey}
+                conversationLifecycle={conversationLifecycle}
+                exitGuardOpen={blocker.state === 'blocked'}
+                exitGuardError={exitError}
+                exitContinueButtonRef={exitContinueButtonRef}
+                onSaveAndExit={handleSaveAndExit}
+                onDiscardAndExit={handleDiscardAndExit}
+                onContinueEditing={handleContinueEditing}
+                onRequestNewConversation={handleRequestNewConversation}
                 onOpenProject={handleOpenProjectSummary}
                 onLoadMoreProjects={handleLoadMoreProjects}
                 onRetryProjectHistory={() => setProjectHistoryReloadRevision((revision) => revision + 1)}
-                onPrintAction={requestPrintPreparation}
                 onResetPreview={() => dispatchGenerationResults({ type: 'reset-preview', ownerKey: generationSessionKey })}
-                onSaveProject={handleSaveProject}
-                canSaveProject={canSaveProject}
                 isProjectAuthenticated={isProjectAuthenticated}
-                canRetryProject={canRetryProject}
-                requiresManualProjectReconciliation={requiresManualProjectReconciliation}
-                projectReconciliationMessage={projectReconciliationMessage}
                 authLoading={authLoading}
                 isSavingProject={isSavingProject}
                 isPreparingImage={isPreparingImage}
@@ -1897,6 +2122,10 @@ export default function AIStudioPage() {
                 onSelectModelVersion={handleSelectModelVersion}
                 workflowCommandState={visibleWorkflowCommandState}
                 isWorkflowMutationInFlight={workflowMutationInFlightRef.current}
+                shopColorPaletteState={visibleShopColorPaletteState}
+                onLoadShopColorPalette={handleLoadShopColorPalette}
+                onRunModelOperation={handleStartModelOperation}
+                onFinalizeDesign={handleFinalizeDesign}
                 onGenerateReferences={handleGenerateReferences}
                 onApproveReferences={handleApproveReferences}
                 onGenerateModel={handleGenerateModel}
@@ -1913,13 +2142,17 @@ export default function AIStudioPage() {
                                 modelUrl={visibleModelArtifactState.viewerUrl}
                                 modelColor="#e2e8f0"
                                 presentationMode
+                                enableCameraControls
                                 fixedExportFormat="glb"
                                 allowColorCustomization={false}
                                 allowDimensionCustomization={false}
                                 allowSegmentedCustomization={false}
                                 allowDownload={false}
+                                allowAiEdit={false}
                                 preserveOriginalMaterials
                                 requireRenderableGLB
+                                enableSplitPreview={selectedIsConfirmedSplitOutput}
+                                splitPreviewParts={selectedSplitPreviewParts}
                                 onModelLoadState={handleDesignModelLoadState}
                             />
                         </Suspense>
@@ -1930,28 +2163,6 @@ export default function AIStudioPage() {
                 onOpenDesignProjectPrintPreparation={openDesignProjectPrintPreparation}
             />
 
-            {showPrintNameDialog && (
-                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="print-name-title">
-                    <form onSubmit={event => { event.preventDefault(); openPrintPreparation(); }} className="w-full max-w-md rounded-xl border border-white/70 bg-white p-6 shadow-2xl">
-                        <div className="flex items-start gap-3">
-                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand-light/10 text-brand-primary material-symbols-outlined" aria-hidden="true">sell</span>
-                            <div>
-                                <h2 id="print-name-title" className="text-lg font-extrabold text-slate-900">Đặt tên sản phẩm in</h2>
-                                <p className="mt-1 text-sm leading-relaxed text-slate-500">Đặt tên để nhận biết bản cấu hình khi xem trong Print Quote.</p>
-                            </div>
-                        </div>
-                        <label className="mt-5 block">
-                            <span className="mb-2 block text-xs font-bold uppercase tracking-wide text-slate-400">Tên sản phẩm</span>
-                            <input autoFocus value={printProductName} onChange={event => setPrintProductName(event.target.value)} maxLength="80" placeholder="Ví dụ: Móc khóa cá nhân hóa" className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-800 outline-none transition-colors placeholder:font-normal placeholder:text-slate-400 focus:border-brand-primary focus-visible:ring-2 focus-visible:ring-brand-primary/30" />
-                        </label>
-                        {printDraftError && <p className="mt-3 text-sm font-semibold text-rose-600" role="alert">{printDraftError}</p>}
-                        <div className="mt-6 flex justify-end gap-3">
-                            <button type="button" onClick={() => setShowPrintNameDialog(false)} className="h-10 rounded-lg px-4 text-sm font-bold text-slate-600 hover:bg-slate-100">Quay lại</button>
-                            <button type="submit" disabled={!printProductName.trim()} className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand-primary hover:bg-brand-hover px-5 text-sm font-extrabold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:bg-slate-300"><span className="material-symbols-outlined text-[17px]" aria-hidden="true">arrow_forward</span>Tiếp tục báo giá</button>
-                        </div>
-                    </form>
-                </div>
-            )}
         </div>
     );
 }

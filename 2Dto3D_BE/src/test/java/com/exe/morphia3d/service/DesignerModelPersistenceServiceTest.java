@@ -182,10 +182,12 @@ class DesignerModelPersistenceServiceTest {
             String resource = kind == MediaKind.IMAGE ? "image" : "raw";
             String format = asset.getFormat();
             String suffix = kind == MediaKind.IMAGE ? "." + format : "";
+            String deliveryPath = "authenticated".equals(asset.getDeliveryType())
+                    ? "/authenticated/s--testSignature--/v1/" : "/upload/v1/";
             String url = "https://res.cloudinary.com/" + asset.getCloudName() + "/" + resource
-                    + "/upload/v1/" + intent.publicId() + suffix;
+                    + deliveryPath + intent.publicId() + suffix;
             lifecycle.recordUpload(intent, new MediaUploadResult(MediaProvider.CLOUDINARY, asset.getCloudName(),
-                    "asset-" + id, intent.publicId(), kind, resource, "upload", format,
+                    "asset-" + id, intent.publicId(), kind, resource, asset.getDeliveryType(), format,
                     asset.getByteCount(), 1, url));
         }
     }
