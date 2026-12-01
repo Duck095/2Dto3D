@@ -498,7 +498,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
                 String viteOutput = Files.readString(viteLog);
-                if (viteOutput.contains("http://127.0.0.1:" + port + "/")) {
+                if (ViteReadinessLog.containsExpectedUrl(viteOutput, port)) {
                     if (!vite.isAlive()) {
                         throw new IllegalStateException("Isolated Vite process exited before becoming ready; inspect task evidence vite.log");
                     }
