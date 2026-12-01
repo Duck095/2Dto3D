@@ -35,6 +35,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,6 +56,27 @@ public class SecurityConfig {
         List<String> allowedOrigins = new ArrayList<>(List.of("http://localhost:3000", "http://localhost:5173"));
         if (environment.acceptsProfiles(Profiles.of("dev", "test", "local"))) {
             allowedOrigins.add("http://127.0.0.1:3000");
+        }
+        if (environment.acceptsProfiles(Profiles.of("dev", "local"))
+                && !environment.acceptsProfiles(Profiles.of("prod"))) {
+            allowedOrigins.add("http://localhost:3002");
+        }
+        String[] activeProfiles = environment.getActiveProfiles();
+        boolean isolatedTestProfile = activeProfiles.length == 1 && "test".equals(activeProfiles[0]);
+        if (isolatedTestProfile) {
+            String testFrontendOrigin = environment.getProperty("app.security.test-frontend-origin");
+            if (testFrontendOrigin != null && !testFrontendOrigin.isBlank()) {
+                URI origin = URI.create(testFrontendOrigin.trim());
+                boolean loopbackHttpOrigin = "http".equals(origin.getScheme())
+                        && ("localhost".equals(origin.getHost()) || "127.0.0.1".equals(origin.getHost()))
+                        && origin.getPort() > 0 && origin.getUserInfo() == null
+                        && (origin.getPath() == null || origin.getPath().isEmpty())
+                        && origin.getQuery() == null && origin.getFragment() == null;
+                if (!loopbackHttpOrigin) {
+                    throw new IllegalArgumentException("The test frontend origin must be an explicit loopback HTTP origin.");
+                }
+                allowedOrigins.add(origin.toString());
+            }
         }
         if (environment.acceptsProfiles(Profiles.of("qa"))) {
             allowedOrigins.add("http://127.0.0.1:3001");
@@ -124,6 +146,7 @@ public class SecurityConfig {
                                 "/api/products",
                                 "/api/products/*",
                                 "/api/products/*/model3d",
+                                "/api/products/media/images/*",
                                 "/api/designer-models",
                                 "/api/designer-models/*").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/products/*/model3d").permitAll()

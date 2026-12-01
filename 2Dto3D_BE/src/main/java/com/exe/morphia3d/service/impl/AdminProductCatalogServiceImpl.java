@@ -3,12 +3,16 @@ package com.exe.morphia3d.service.impl;
 import com.exe.morphia3d.dto.request.AdminProductUpdateRequest;
 import com.exe.morphia3d.dto.response.AdminProductPageResponse;
 import com.exe.morphia3d.dto.response.ModelResponse;
+import com.exe.morphia3d.dto.response.ModelImageResponse;
 import com.exe.morphia3d.entity.Model3d;
+import com.exe.morphia3d.entity.ModelImage;
 import com.exe.morphia3d.enums.ModelStatus;
 import com.exe.morphia3d.enums.ModelType;
 import com.exe.morphia3d.mapper.ModelMapper;
 import com.exe.morphia3d.repository.Model3dRepository;
 import com.exe.morphia3d.service.AdminProductCatalogService;
+import com.exe.morphia3d.service.MediaUrlResolver;
+import com.exe.morphia3d.enums.MediaKind;
 import com.exe.morphia3d.service.admin3d.Admin3dRestrictedMutationGateway;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.criteria.Predicate;
@@ -36,6 +40,7 @@ public class AdminProductCatalogServiceImpl implements AdminProductCatalogServic
     private final ModelMapper mapper;
     private final Admin3dRestrictedMutationGateway restrictedMutations;
     private final EntityManager entityManager;
+    private final MediaUrlResolver mediaUrlResolver;
 
     @Override
     @Transactional(readOnly = true)
@@ -64,14 +69,14 @@ public class AdminProductCatalogServiceImpl implements AdminProductCatalogServic
 
         Page<Model3d> result = models.findAll(specification, PageRequest.of(page, size,
                 Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
-        return new AdminProductPageResponse(result.getContent().stream().map(mapper::toResponse).toList(),
+        return new AdminProductPageResponse(result.getContent().stream().map(this::toAdminResponse).toList(),
                 result.getNumber(), result.getSize(), result.getTotalElements(), result.getTotalPages());
     }
 
     @Override
     @Transactional(readOnly = true)
     public ModelResponse get(Integer id) {
-        return mapper.toResponse(requireDesignerProduct(id));
+        return toAdminResponse(requireDesignerProduct(id));
     }
 
     @Override
@@ -106,7 +111,21 @@ public class AdminProductCatalogServiceImpl implements AdminProductCatalogServic
                 request.description() != null, description,
                 request.category() != null, category);
         entityManager.clear();
-        return mapper.toResponse(requireDesignerProduct(id));
+        return toAdminResponse(requireDesignerProduct(id));
+    }
+
+    private ModelResponse toAdminResponse(Model3d product) {
+        ModelResponse response = mapper.toResponse(product);
+        if (response.getModelImages() == null || product.getImages() == null) return response;
+        for (ModelImageResponse imageResponse : response.getModelImages()) {
+            if (imageResponse == null || imageResponse.getId() == null) continue;
+            product.getImages().stream().filter(image -> imageResponse.getId().equals(image.getId()))
+                    .findFirst().map(ModelImage::getMediaAsset)
+                    .map(asset -> mediaUrlResolver.resolveForAdminImage(asset))
+                    .filter(url -> url != null)
+                    .ifPresent(imageResponse::setImagePath);
+        }
+        return response;
     }
 
     @Override

@@ -12,7 +12,7 @@ import StatusBadge from '../../components/admin/StatusBadge';
 import Button from '../../components/ui/Button';
 import EmptyState from '../../components/ui/EmptyState';
 import ErrorState from '../../components/ui/ErrorState';
-import { archiveAdminProduct, createAdminProductDraft, getAdminMeshLoadErrorMessage, getAdminProduct, getAdminProductPreviewMedia, listAdminProductPrintAssets, listAdminProducts, publishAdminProduct, updateAdminProduct, uploadAdminProductPrintAsset } from '../../features/admin/products/adminProductApi';
+import { archiveAdminProduct, createAdminProductDraft, getAdminMeshLoadErrorMessage, getAdminProduct, getAdminProductImage, getAdminProductPreviewMedia, listAdminProductPrintAssets, listAdminProducts, publishAdminProduct, updateAdminProduct, uploadAdminProductPrintAsset } from '../../features/admin/products/adminProductApi';
 import { buildMetadataPayload, classifyAdminApiError, getAdminMutationErrorMessage, inspectGlbScene, validateGlbFile, validateOfflineGlb, validateThreeMfFile } from '../../features/admin/products/adminProductContract';
 import './admin-products.css';
 
@@ -34,6 +34,50 @@ function AdminTextField({ label, hint, as = 'input', ...props }) {
   const id = `admin-product-${props.name}`;
   const Control = as;
   return <label className="admin-product-field" htmlFor={id}><span>{label}</span><Control id={id} {...props} aria-describedby={hint ? `${id}-hint` : undefined} />{hint && <small id={`${id}-hint`}>{hint}</small>}</label>;
+}
+
+function AdminProductImage({ image, productName, index, sessionIdentity }) {
+  const [state, setState] = useState({ source: '', error: '' });
+  const imagePath = image?.imagePath;
+  const isLocalAdminImage = typeof imagePath === 'string' && imagePath.startsWith('/api/admin/products/media/images/');
+  const isCloudinaryImage = typeof imagePath === 'string' && imagePath.startsWith('https://res.cloudinary.com/');
+
+  useEffect(() => {
+    if (!isLocalAdminImage) {
+      setState({ source: isCloudinaryImage ? imagePath : '', error: '' });
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let objectUrl = '';
+    let disposed = false;
+    setState({ source: '', error: '' });
+    getAdminProductImage(imagePath, { signal: controller.signal }).then(blob => {
+      if (disposed || controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setState({ source: objectUrl, error: '' });
+    }).catch(error => {
+      if (!disposed && !controller.signal.aborted) {
+        setState({ source: '', error: error?.message || 'Không tải được ảnh sản phẩm.' });
+      }
+    });
+
+    return () => {
+      disposed = true;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [imagePath, isLocalAdminImage, isCloudinaryImage, sessionIdentity]);
+
+  if (state.source) {
+    return <img src={state.source} alt={`Ảnh ${index + 1} của ${productName}`} loading="lazy"
+      onError={() => {
+        if (state.source.startsWith('blob:')) URL.revokeObjectURL(state.source);
+        setState(current => ({ ...current, source: '', error: 'Trình duyệt không giải mã được ảnh sản phẩm.' }));
+      }} />;
+  }
+  if (state.error) return <p className="admin-product-error" role="alert">{state.error}</p>;
+  return <span role="status">Đang tải ảnh sản phẩm…</span>;
 }
 
 function SelectionBounds({ objects }) {
@@ -398,6 +442,14 @@ export default function AdminProductsPage() {
     {selectedId != null && <section className="admin-product-card" aria-labelledby="admin-product-edit-title"><div className="admin-product-section-heading"><div><p className="admin-products-kicker">CHỈNH SỬA</p><h3 id="admin-product-edit-title">{detail.product?.name || `Sản phẩm ${selectedId}`}</h3></div><Button type="button" size="sm" variant="ghost" onClick={() => { if (meshHasUnsavedChanges && !window.confirm('Có thay đổi cấu hình mesh chưa lưu. Bạn có muốn đóng và bỏ thay đổi?')) return; setSelectedId(null); setEditValues(null); }}>Đóng</Button></div>
       {detail.loading ? <p role="status">Đang tải chi tiết sản phẩm…</p> : detail.error ? <ErrorState title="Không thể tải chi tiết" message={classifyAdminApiError(detail.error).message} onRetry={refresh} /> : detail.product && editValues && <>
         <dl className="admin-product-file-info"><div><dt>ID</dt><dd>{detail.product.id}</dd></div><div><dt>Mô hình hiện tại</dt><dd>{detail.product.filePath3d ? 'Đã có tệp mô hình' : 'Backend chưa cung cấp thông tin tệp'}</dd></div><div><dt>Ảnh</dt><dd>{Array.isArray(detail.product.modelImages) ? `${detail.product.modelImages.length} ảnh` : 'Backend chưa cung cấp thông tin ảnh'}</dd></div></dl>
+        {Array.isArray(detail.product.modelImages) && detail.product.modelImages.some(image =>
+          typeof image?.imagePath === 'string' && (image.imagePath.startsWith('/api/admin/products/media/images/')
+            || image.imagePath.startsWith('https://res.cloudinary.com/')))
+          && <div className="admin-product-images" aria-label="Ảnh sản phẩm">{detail.product.modelImages.filter(image =>
+            typeof image?.imagePath === 'string' && (image.imagePath.startsWith('/api/admin/products/media/images/')
+              || image.imagePath.startsWith('https://res.cloudinary.com/'))).map((image, index) =>
+            <AdminProductImage key={image.id || image.imagePath} image={image} index={index} productName={detail.product.name}
+              sessionIdentity={sessionIdentity} />)}</div>}
         {publishedPreview.productId === Number(selectedId) && publishedPreview.status === 'loading' && <p role="status">Đang tải GLB riêng tư đã lưu…</p>}
         {publishedPreview.productId === Number(selectedId) && publishedPreview.status === 'error' && <div className="admin-product-error" role="alert">{publishedPreview.error} <Button type="button" size="sm" variant="outline" onClick={retryPublishedMedia}>Thử tải lại GLB</Button></div>}
         <p className="admin-product-note">Thay ảnh hoặc file GLB chưa được hỗ trợ trong phiên bản này.</p>

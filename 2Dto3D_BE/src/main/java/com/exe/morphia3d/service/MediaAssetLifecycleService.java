@@ -95,8 +95,8 @@ public class MediaAssetLifecycleService {
             MediaAsset asset = MediaAsset.builder()
                     .operationId(operationId)
                     .mediaKind(specification.mediaKind())
-                    .provider(MediaProvider.CLOUDINARY)
-                    .cloudName(cloudName())
+                    .provider(storageProvider())
+                    .cloudName(storageIdentityName())
                     .publicId("pending/" + operationId + "/" + UUID.randomUUID())
                     .resourceType(resourceType(specification.mediaKind()))
                     .deliveryType(MediaUploadIntent.deliveryType(specification.mediaKind()))
@@ -326,7 +326,10 @@ public class MediaAssetLifecycleService {
                 || !isExpectedIdentity(asset)) {
             throw new IllegalStateException("Cleanup lease is no longer safe to use");
         }
-        return new MediaAssetIdentity(asset.getProvider(), asset.getCloudName(), asset.getProviderAssetId(),
+        String providerAssetId = asset.getProvider() == MediaProvider.LOCAL_DEV
+                && (asset.getProviderAssetId() == null || asset.getProviderAssetId().isBlank())
+                ? asset.getOperationId() + ":" + asset.getId() : asset.getProviderAssetId();
+        return new MediaAssetIdentity(asset.getProvider(), asset.getCloudName(), providerAssetId,
                 asset.getPublicId(), asset.getMediaKind(), asset.getResourceType(), asset.getDeliveryType());
     }
 
@@ -417,13 +420,16 @@ public class MediaAssetLifecycleService {
     }
 
     private void validateProviderResult(MediaAsset asset, MediaUploadIntent intent, MediaUploadResult result) {
-        if (result == null || result.provider() != MediaProvider.CLOUDINARY
-                || !cloudName().equals(result.cloudName()) || !intent.publicId().equals(result.publicId())
+        boolean providerAssetIdentityValid = result != null && (result.provider() == MediaProvider.LOCAL_DEV
+                ? (intent.operationId() + ":" + intent.mediaAssetId()).equals(result.providerAssetId())
+                : result.providerAssetId() != null && !result.providerAssetId().isBlank());
+        if (result == null || result.provider() != storageProvider()
+                || !storageIdentityName().equals(result.cloudName()) || !intent.publicId().equals(result.publicId())
                 || !asset.getPublicId().equals(result.publicId()) || !asset.getResourceType().equals(result.resourceType())
                 || !asset.getDeliveryType().equals(result.deliveryType()) || result.mediaKind() != asset.getMediaKind()
                 || !normalizeFormat(asset.getFormat()).equals(normalizeFormat(result.format()))
                 || result.byteCount() != asset.getByteCount() || result.providerVersion() <= 0
-                || result.providerAssetId() == null || result.providerAssetId().isBlank()
+                || !providerAssetIdentityValid
                 || !isTrustedSecureUrl(result)) {
             throw new IllegalArgumentException("Provider upload metadata does not match the durable intent");
         }
@@ -432,6 +438,14 @@ public class MediaAssetLifecycleService {
     private boolean isTrustedSecureUrl(MediaUploadResult result) {
         try {
             URI uri = URI.create(result.secureUrl());
+            if (result.provider() == MediaProvider.LOCAL_DEV) {
+                return result.providerVersion() == 1
+                        && "local-dev".equalsIgnoreCase(uri.getScheme())
+                        && storageIdentityName().equals(uri.getHost())
+                        && (uri.getPort() == -1) && uri.getUserInfo() == null
+                        && uri.getQuery() == null && uri.getFragment() == null
+                        && ("/" + result.publicId()).equals(uri.getPath());
+            }
             if ("authenticated".equals(result.deliveryType())) {
                 String prefix = "/" + cloudName() + "/raw/authenticated/";
                 String suffix = "/v" + result.providerVersion() + "/" + result.publicId();
@@ -547,7 +561,14 @@ public class MediaAssetLifecycleService {
     }
 
     private boolean isExpectedIdentity(MediaAsset asset) {
-        return asset.getProvider() == MediaProvider.CLOUDINARY && cloudName().equals(asset.getCloudName())
+        String expectedProviderAssetId = asset.getOperationId() + ":" + asset.getId();
+        boolean providerIdentityValid = switch (asset.getProvider()) {
+            case CLOUDINARY -> cloudName().equals(asset.getCloudName());
+            case LOCAL_DEV -> storageProperties.getLocalNamespace().equals(asset.getCloudName())
+                    && (asset.getProviderAssetId() == null || asset.getProviderAssetId().isBlank()
+                        || expectedProviderAssetId.equals(asset.getProviderAssetId()));
+        };
+        return providerIdentityValid
                 && resourceType(asset.getMediaKind()).equals(asset.getResourceType())
                 && MediaUploadIntent.deliveryType(asset.getMediaKind()).equals(asset.getDeliveryType())
                 && intendedPublicId(asset).equals(asset.getPublicId());
@@ -585,6 +606,27 @@ public class MediaAssetLifecycleService {
         }
         return configuredCloudName;
     }
+
+    private MediaProvider storageProvider() {
+        String configured = storageProperties.getProvider();
+        return switch (configured == null ? "" : configured.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "cloudinary" -> MediaProvider.CLOUDINARY;
+            case "local-dev" -> MediaProvider.LOCAL_DEV;
+            default -> throw new IllegalStateException("Media storage provider is not supported");
+        };
+    }
+
+    private String storageIdentityName() {
+        if (storageProvider() == MediaProvider.LOCAL_DEV) {
+            String namespace = storageProperties.getLocalNamespace();
+            if (namespace == null || !namespace.matches("[a-z0-9][a-z0-9-]{1,62}")) {
+                throw new IllegalStateException("Local DEV media namespace is invalid");
+            }
+            return namespace;
+        }
+        return cloudName();
+    }
+
 
     private void requireOwner(String owner) {
         if (owner == null || owner.isBlank() || owner.length() > 128) {
