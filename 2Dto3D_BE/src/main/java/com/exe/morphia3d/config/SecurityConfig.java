@@ -37,6 +37,7 @@ import org.springframework.core.env.Profiles;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 @Configuration
@@ -52,9 +53,16 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        // Cho phép các port Frontend của bạn (Vite thường dùng 5173, Create React App dùng 3000)
-        List<String> allowedOrigins = new ArrayList<>(List.of("http://localhost:3000", "http://localhost:5173"));
-        if (environment.acceptsProfiles(Profiles.of("dev", "test", "local"))) {
+        List<String> allowedOrigins;
+        if (environment.acceptsProfiles(Profiles.of("prod"))) {
+            allowedOrigins = new ArrayList<>(productionAllowedOrigins(
+                    environment.getProperty("app.security.allowed-origins")));
+        } else {
+            // Vite commonly uses 5173; the app's local launcher uses 3000.
+            allowedOrigins = new ArrayList<>(List.of("http://localhost:3000", "http://localhost:5173"));
+        }
+        if (environment.acceptsProfiles(Profiles.of("dev", "test", "local"))
+                && !environment.acceptsProfiles(Profiles.of("prod"))) {
             allowedOrigins.add("http://127.0.0.1:3000");
         }
         if (environment.acceptsProfiles(Profiles.of("dev", "local"))
@@ -94,6 +102,32 @@ public class SecurityConfig {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration); // Áp dụng cho mọi endpoint
         return source;
+    }
+
+    private List<String> productionAllowedOrigins(String configuredOrigins) {
+        if (configuredOrigins == null || configuredOrigins.isBlank()) {
+            throw new IllegalStateException("app.security.allowed-origins must be configured in the prod profile");
+        }
+        List<String> origins = Arrays.stream(configuredOrigins.split(",", -1))
+                .map(String::trim)
+                .peek(origin -> {
+                    URI uri;
+                    try {
+                        uri = URI.create(origin);
+                    } catch (IllegalArgumentException invalidUri) {
+                        throw new IllegalArgumentException("Production CORS entries must be HTTPS origins", invalidUri);
+                    }
+                    if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                            || uri.getUserInfo() != null || (uri.getPath() != null && !uri.getPath().isEmpty())
+                            || uri.getQuery() != null || uri.getFragment() != null) {
+                        throw new IllegalArgumentException("Production CORS entries must be HTTPS origins without paths");
+                    }
+                })
+                .toList();
+        if (origins.stream().anyMatch(String::isBlank)) {
+            throw new IllegalArgumentException("Production CORS entries must be non-empty HTTPS origins");
+        }
+        return origins.stream().distinct().toList();
     }
 
     @Bean
