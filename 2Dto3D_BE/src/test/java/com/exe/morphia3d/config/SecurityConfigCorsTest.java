@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 class SecurityConfigCorsTest {
@@ -50,6 +51,32 @@ class SecurityConfigCorsTest {
 
         assertThat(persistentTest.getAllowedOrigins()).contains(testFrontendOrigin);
         assertThat(production.getAllowedOrigins()).doesNotContain(testFrontendOrigin);
+    }
+
+    @Test
+    void onlyTestProfileAddsAnExplicitEphemeralBrowserOrigin() {
+        String ephemeralOrigin = "http://localhost:59352";
+
+        assertThat(configurationFor("test", ephemeralOrigin).getAllowedOrigins()).contains(ephemeralOrigin);
+        assertThat(configurationFor("prod", ephemeralOrigin).getAllowedOrigins()).doesNotContain(ephemeralOrigin);
+        assertThat(configurationFor(new String[] {"prod", "test"}, ephemeralOrigin).getAllowedOrigins())
+                .doesNotContain(ephemeralOrigin);
+        assertThatThrownBy(() -> configurationFor("test", "https://example.com"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> configurationFor("test", "http://localhost.evil:59352"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void localAdmin3dDevAllowsItsAssignedFrontendOriginWithoutExpandingProductionCors() {
+        String admin3dOrigin = "http://localhost:3002";
+
+        assertThat(configurationFor("local", admin3dOrigin).getAllowedOrigins()).contains(admin3dOrigin);
+        assertThat(configurationFor("prod", admin3dOrigin).getAllowedOrigins()).doesNotContain(admin3dOrigin);
+        assertThat(configurationFor(new String[] {"prod", "local"}, admin3dOrigin).getAllowedOrigins())
+                .doesNotContain(admin3dOrigin);
+        assertThat(configurationFor(new String[] {"prod", "dev"}, admin3dOrigin).getAllowedOrigins())
+                .doesNotContain(admin3dOrigin);
     }
 
     @Test
@@ -106,6 +133,19 @@ class SecurityConfigCorsTest {
     private CorsConfiguration configurationFor(String profile) {
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles(profile);
+        SecurityConfig config = new SecurityConfig(mock(UserDetailsServiceImpl.class), mock(JwtAuthFilter.class),
+                environment, new FeatureGate(new FeatureGateProperties()));
+        return config.corsConfigurationSource().getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/me"));
+    }
+
+    private CorsConfiguration configurationFor(String profile, String testFrontendOrigin) {
+        return configurationFor(new String[] {profile}, testFrontendOrigin);
+    }
+
+    private CorsConfiguration configurationFor(String[] profiles, String testFrontendOrigin) {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("app.security.test-frontend-origin", testFrontendOrigin);
+        environment.setActiveProfiles(profiles);
         SecurityConfig config = new SecurityConfig(mock(UserDetailsServiceImpl.class), mock(JwtAuthFilter.class),
                 environment, new FeatureGate(new FeatureGateProperties()));
         return config.corsConfigurationSource().getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/me"));

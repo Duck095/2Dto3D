@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { deflateSync, deflateRawSync } from 'node:zlib';
 
@@ -51,9 +51,11 @@ function makePng() {
 }
 
 function make3mf() {
+  const modelObjects = [1, 2, 3].map(id => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>`).join('');
+  const buildItems = [1, 2, 3].map(id => `<item objectid="${id}"/>`).join('');
   const files = [
     ['[Content_Types].xml', Buffer.from('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/3D/3dmodel.model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')],
-    ['3D/3dmodel.model', Buffer.from('<?xml version="1.0"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>')],
+    ['3D/3dmodel.model', Buffer.from(`<?xml version="1.0"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${modelObjects}</resources><build>${buildItems}</build></model>`, 'utf8')],
   ];
   const local = [];
   const central = [];
@@ -103,18 +105,25 @@ function makeGlb() {
     scene: 0,
     scenes: [{ nodes: [0] }],
     nodes: [{ name: 'E2E body node', mesh: 0 }],
-    meshes: [{ name: 'E2E double primitive mesh', primitives: [
+    meshes: [{ name: 'E2E body and trim', primitives: [
       { attributes: { POSITION: 0 }, mode: 4 },
-      { attributes: { POSITION: 0 }, mode: 4 },
+      { attributes: { POSITION: 1 }, mode: 4 },
     ] }],
-    buffers: [{ byteLength: 36 }],
-    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 }],
-    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-1, -1, 0], max: [1, 1, 0] }],
+    buffers: [{ byteLength: 72 }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+      { buffer: 0, byteOffset: 36, byteLength: 36, target: 34962 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-2.5, -1, 0], max: [-0.5, 1, 0] },
+      { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3', min: [0.5, -1, 0], max: [2.5, 1, 0] },
+    ],
   };
   const json = Buffer.from(JSON.stringify(gltf));
   const jsonLength = (json.length + 3) & ~3;
-  const bin = Buffer.alloc(36);
-  [[-1, -1, 0], [1, -1, 0], [0, 1, 0]].forEach((vertex, row) => vertex.forEach((value, column) => bin.writeFloatLE(value, row * 12 + column * 4)));
+  const bin = Buffer.alloc(72);
+  [[-2.5, -1, 0], [-0.5, -1, 0], [-1.5, 1, 0], [0.5, -1, 0], [2.5, -1, 0], [1.5, 1, 0]]
+    .forEach((vertex, row) => vertex.forEach((value, column) => bin.writeFloatLE(value, row * 12 + column * 4)));
   const total = 12 + 8 + jsonLength + 8 + bin.length;
   const out = Buffer.alloc(total, 0x20);
   out.write('glTF', 0, 'ascii');
@@ -159,6 +168,25 @@ function recordNetwork(page) {
     if (event) event.failed = true;
   });
   return events;
+}
+
+async function pickViewerOccurrence(page, targetIndex) {
+  const rows = page.locator('.admin-mesh-config__row');
+  const buttons = rows.locator('button.admin-mesh-config__select');
+  const canvas = page.locator('.admin-mesh-config__preview canvas');
+  await canvas.scrollIntoViewIfNeeded();
+  const bounds = await canvas.boundingBox();
+  expect(bounds?.width).toBeGreaterThan(100);
+  const probes = [];
+  for (const yRatio of [0.3, 0.38, 0.46, 0.54, 0.62, 0.7]) {
+    for (const xRatio of [0.3, 0.38, 0.46, 0.54, 0.62, 0.7]) probes.push([xRatio, yRatio]);
+  }
+  for (const [xRatio, yRatio] of probes) {
+    await canvas.click({ position: { x: bounds.width * xRatio, y: bounds.height * yRatio } });
+    await page.waitForTimeout(50);
+    if (await buttons.nth(targetIndex).getAttribute('aria-pressed') === 'true') return;
+  }
+  throw new Error(`Viewer picking did not select GLB occurrence row ${targetIndex}.`);
 }
 
 test('real Admin completes product onboarding with materials, private 3MF and public viewer color selection', async ({ page, request, context }) => {
@@ -364,6 +392,15 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   const reopenedMeshRows = page.locator('.admin-mesh-config__row');
   await reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' }).click();
   await expect(reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' })).toHaveAttribute('aria-pressed', 'true');
+  await pickViewerOccurrence(page, 0);
+  await expect(reopenedMeshRows.nth(0).getByRole('button', { name: 'Chọn trong preview' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('status').filter({ hasText: 'Primitive 0:0:0 đang được highlight trong preview.' })).toBeVisible();
+  await pickViewerOccurrence(page, 1);
+  await expect(reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('status').filter({ hasText: 'Primitive 0:0:1 đang được highlight trong preview.' })).toBeVisible();
+  await page.screenshot({ path: resolve(evidenceDir, 'browser-viewer-mesh-selection.png') });
+  await reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' }).click();
+  await expect(reopenedMeshRows.nth(1).getByRole('button', { name: 'Chọn trong preview' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('status').filter({ hasText: 'Primitive 0:0:1 đang được highlight trong preview.' })).toBeVisible();
   await reopenedMeshRows.nth(0).getByRole('button', { name: 'Chọn trong preview' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Primitive 0:0:0 đang được highlight trong preview.' })).toBeVisible();
@@ -536,10 +573,153 @@ test('real Admin completes product onboarding with materials, private 3MF and pu
   const publicModelBody = await publicModelResponseResult.body();
   expect(sha256(publicModelBody)).toBe(sha256(glb));
 
+  const secondGlb = process.env.ADMIN3D_E2E_OWNER_GLB
+    ? readFileSync(process.env.ADMIN3D_E2E_OWNER_GLB)
+    : Buffer.from(glb);
+  if (!process.env.ADMIN3D_E2E_OWNER_GLB) {
+    const jsonChunkLength = secondGlb.readUInt32LE(12);
+    const binaryChunkOffset = 20 + jsonChunkLength + 8;
+    secondGlb.writeFloatLE(-3.5, binaryChunkOffset);
+  }
+  expect(sha256(secondGlb)).not.toBe(sha256(glb));
+  const placeholderName = 'Admin3D disposable candidate placeholder';
+  const placeholderResponse = await request.post(`${apiUrl}/api/admin/products`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    multipart: {
+      data: { name: placeholderName, description: 'Disposable identity reservation for Owner candidate product ID 3',
+        category: 'Admin3D E2E', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ name: placeholderName, description: 'Disposable identity reservation', category: 'Admin3D E2E' })) },
+      images: { name: 'placeholder.png', mimeType: 'image/png', buffer: image },
+      model: { name: 'placeholder.glb', mimeType: 'model/gltf-binary', buffer: glb },
+    },
+  });
+  expect(placeholderResponse.status()).toBe(201);
+  expect((await placeholderResponse.json()).id).toBe(2);
+  const secondProductName = 'Bông Hoa';
+  const secondProductResponse = await request.post(`${apiUrl}/api/admin/products`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    multipart: {
+      data: { name: secondProductName, description: 'Second distinct GLB for asset-scoped preview verification',
+        category: 'Admin3D E2E', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ name: secondProductName, description: 'Second distinct GLB for asset-scoped preview verification', category: 'Admin3D E2E' })) },
+      images: { name: 'bong-hoa-e2e.png', mimeType: 'image/png', buffer: image },
+      model: { name: 'bong-hoa-owner.glb', mimeType: 'model/gltf-binary', buffer: secondGlb },
+    },
+  });
+  expect(secondProductResponse.status()).toBe(201);
+  const secondProduct = await secondProductResponse.json();
+  expect(secondProduct.id).toBe(3);
+  const secondStructureResponse = await request.get(`${apiUrl}/api/admin/products/${secondProduct.id}/mesh-structure`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  expect(secondStructureResponse.status()).toBe(200);
+  const secondStructure = await secondStructureResponse.json();
+  expect(secondStructure.productId).toBe(secondProduct.id);
+  expect(secondStructure.mediaAssetId).not.toBe(mediaAssetId);
+  expect(secondStructure.primitiveOccurrences).toHaveLength(2);
+  const secondPreviewResponse = await request.get(`${apiUrl}/api/admin/products/${secondProduct.id}/model-preview`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const secondPreviewBody = await secondPreviewResponse.body();
+  writeFileSync(resolve(evidenceDir, 'cross-product-preview.json'), JSON.stringify({
+    firstProductId: productId, firstMediaAssetId: mediaAssetId, firstUploadSha256: sha256(glb),
+    secondProductId: secondProduct.id, secondMediaAssetId: secondStructure.mediaAssetId,
+    secondUploadBytes: secondGlb.length, secondUploadSha256: sha256(secondGlb),
+    secondStructureNames: secondStructure.primitiveOccurrences.map(item => item.originalName),
+    secondPreviewStatus: secondPreviewResponse.status(), secondPreviewBytes: secondPreviewBody.length,
+    secondPreviewSha256: sha256(secondPreviewBody),
+  }, null, 2));
+  expect(secondPreviewResponse.status()).toBe(200);
+  expect(sha256(secondPreviewBody)).toBe(sha256(secondGlb));
+
+  await reopened.goto('/admin/products');
+  const flowerRow = reopened.locator('tr').filter({ hasText: secondProductName });
+  await expect(flowerRow).toBeVisible();
+  await expect(flowerRow).toContainText(`ID: ${secondProduct.id}`);
+  reopened.on('request', browserRequest => {
+    if (new URL(browserRequest.url()).pathname === `/api/admin/products/${secondProduct.id}/model-preview`) {
+      writeFileSync(resolve(evidenceDir, 'flower-preview-request.json'), JSON.stringify({
+        method: browserRequest.method(), authorizationPresent: Boolean(browserRequest.headers().authorization),
+      }, null, 2));
+    }
+  });
+  const flowerPreviewLoad = reopened.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/admin/products/${secondProduct.id}/model-preview`);
+  await flowerRow.getByRole('button', { name: 'Chỉnh sửa' }).click();
+  const flowerPreviewResponse = await flowerPreviewLoad;
+  const flowerPreviewBody = flowerPreviewResponse.status() === 200 ? '' : await flowerPreviewResponse.text();
+  writeFileSync(resolve(evidenceDir, 'flower-preview-response.json'), JSON.stringify({
+    status: flowerPreviewResponse.status(), contentType: flowerPreviewResponse.headers()['content-type'] || '',
+    errorBody: flowerPreviewBody.slice(0, 800),
+  }, null, 2));
+  expect(flowerPreviewResponse.status()).toBe(200);
+  await expect(reopened.getByRole('heading', { name: secondProductName, exact: true })).toBeVisible();
+  await expect(reopened.getByRole('heading', { name: 'Cấu hình bộ phận & màu' })).toBeVisible();
+  const flowerRows = reopened.locator('.admin-mesh-config__row');
+  await expect(flowerRows).toHaveCount(2);
+  const expectedFlowerNames = process.env.ADMIN3D_E2E_OWNER_GLB
+    ? ['obj_3_4petalos', 'obj_6_SUP']
+    : ['E2E body node', 'E2E body node'];
+  const expectedFlowerOccurrences = process.env.ADMIN3D_E2E_OWNER_GLB
+    ? [[0, 0, 0], [1, 1, 0]]
+    : [[0, 0, 0], [0, 0, 1]];
+  const occurrenceStatus = ([nodeIndex, meshIndex, primitiveIndex]) =>
+    `Primitive ${nodeIndex}:${meshIndex}:${primitiveIndex} đang được highlight trong preview.`;
+  await expect(flowerRows.nth(0).locator('h5')).toHaveText(expectedFlowerNames[0]);
+  await expect(flowerRows.nth(1).locator('h5')).toHaveText(expectedFlowerNames[1]);
+  expect(secondStructure.primitiveOccurrences.map(({ nodeIndex, meshIndex, primitiveIndex }) =>
+    [nodeIndex, meshIndex, primitiveIndex])).toEqual(expectedFlowerOccurrences);
+  await expect(reopened.locator('.admin-mesh-config__preview canvas')).toBeVisible();
+  writeFileSync(resolve(evidenceDir, 'flower-editor-state.txt'), await reopened.locator('.admin-product-card').innerText());
+  await reopened.screenshot({ path: resolve(evidenceDir, 'browser-bong-hoa-mapping-diagnostic.png') });
+  await expect(reopened.getByRole('button', { name: 'Chọn trong preview' })).toHaveCount(2);
+  await flowerRows.nth(0).getByRole('button', { name: 'Chọn trong preview' }).click();
+  await expect(reopened.getByRole('status').filter({ hasText: occurrenceStatus(expectedFlowerOccurrences[0]) })).toBeVisible();
+  await flowerRows.nth(1).getByRole('button', { name: 'Chọn trong preview' }).click();
+  await expect(reopened.getByRole('status').filter({ hasText: occurrenceStatus(expectedFlowerOccurrences[1]) })).toBeVisible();
+  await reopened.locator('.admin-mesh-config__preview canvas').scrollIntoViewIfNeeded();
+  await reopened.screenshot({ path: resolve(evidenceDir, 'browser-bong-hoa-model-preview.png') });
+  const flowerMaterialSelect = reopened.getByLabel('Material áp dụng cho revision này');
+  await flowerMaterialSelect.selectOption({ label: materialName });
+  await flowerRows.nth(0).getByLabel('Khách được đổi màu').check();
+  await flowerRows.nth(0).locator('label').filter({ hasText: 'Màu mặc định' }).locator('select').selectOption({ label: blueName });
+  await flowerRows.nth(0).getByLabel(whiteName, { exact: true }).check();
+  await flowerRows.nth(1).locator('label').filter({ hasText: 'Màu mặc định' }).locator('select').selectOption({ label: whiteName });
+  await reopened.locator('.admin-mesh-config__preview canvas').scrollIntoViewIfNeeded();
+  await reopened.screenshot({ path: resolve(evidenceDir, 'browser-bong-hoa-colored-preview.png') });
+  const flowerSavePromise = reopened.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === `/api/admin/products/${secondProduct.id}/mesh-configurations`);
+  await reopened.getByRole('button', { name: 'Lưu cấu hình' }).click();
+  expect((await flowerSavePromise).status()).toBe(200);
+  await reopened.reload();
+  await expect(reopened.getByRole('heading', { name: 'Quản lý sản phẩm' })).toBeVisible();
+  const flowerReloadRow = reopened.locator('tr').filter({ hasText: secondProductName });
+  await flowerReloadRow.getByRole('button', { name: 'Chỉnh sửa' }).click();
+  await expect(reopened.locator('.admin-mesh-config__meta > div').filter({ hasText: 'Revision' }).locator('dd')).toHaveText('1');
+  await expect(reopened.locator('.admin-mesh-config__row')).toHaveCount(2);
+  await expect(reopened.locator('.admin-mesh-config__row').nth(0).getByLabel('Khách được đổi màu')).toBeChecked();
+  await expect(reopened.locator('.admin-mesh-config__row').nth(0).locator('label').filter({ hasText: 'Màu mặc định' }).locator('select'))
+    .toHaveValue(String(blueColor.colorId));
+  await expect(reopened.locator('.admin-mesh-config__row').nth(0).getByLabel(whiteName, { exact: true })).toBeChecked();
+  await expect(reopened.locator('.admin-mesh-config__row').nth(1).getByLabel('Khách được đổi màu')).not.toBeChecked();
+  await expect(reopened.locator('.admin-mesh-config__row').nth(1).locator('label').filter({ hasText: 'Màu mặc định' }).locator('select'))
+    .toHaveValue(String(whiteColor.colorId));
+  await pickViewerOccurrence(reopened, 0);
+  await expect(reopened.locator('.admin-mesh-config__row').nth(0).getByRole('button', { name: 'Chọn trong preview' }))
+    .toHaveAttribute('aria-pressed', 'true');
+  await expect(reopened.getByRole('status').filter({ hasText: occurrenceStatus(expectedFlowerOccurrences[0]) })).toBeVisible();
+  await pickViewerOccurrence(reopened, 1);
+  await expect(reopened.locator('.admin-mesh-config__row').nth(1).getByRole('button', { name: 'Chọn trong preview' }))
+    .toHaveAttribute('aria-pressed', 'true');
+  await expect(reopened.getByRole('status').filter({ hasText: occurrenceStatus(expectedFlowerOccurrences[1]) })).toBeVisible();
+  await reopened.screenshot({ path: resolve(evidenceDir, 'browser-bong-hoa-viewer-picks.png') });
+  await reopened.screenshot({ path: resolve(evidenceDir, 'browser-bong-hoa-reloaded-preview.png') });
+
   const requestOrigins = [...new Set(network.filter(event => event.path.startsWith('/api/')).map(event => event.origin))];
   expect(requestOrigins).toEqual([viteOrigin]);
   writeFileSync(resolve(evidenceDir, 'browser-result.json'), JSON.stringify({
-    productId, productName, mediaAssetId, structureSnapshotId, materialId: current.materialId,
+    productId, productName, mediaAssetId, structureSnapshotId, ownerProductId: secondProduct.id,
+    ownerProductName: secondProductName, materialId: current.materialId,
     whiteColorId: String(whiteColor.colorId), blueColorId: String(blueColor.colorId),
     snapshotRevision: 1, finalConfigurationRevision: 2, meshOccurrences: structure.primitiveOccurrences.length,
     viteOrigin, backendApiOrigin: apiUrl, fixtureGlbBytes: glb.length, fixtureGlbSha256: sha256(glb),

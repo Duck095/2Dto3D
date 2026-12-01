@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAdminProductMediaApi, createAdminProductMeshApi, createAdminProductPrintAssetApi, getAdminMeshLoadErrorMessage } from './adminProductApi.js';
+import { createAdminProductImageApi, createAdminProductMediaApi, createAdminProductMeshApi, createAdminProductPrintAssetApi, getAdminMeshLoadErrorMessage } from './adminProductApi.js';
 
 const structure = {
   productId: 17, mediaAssetId: 23, structureSnapshotId: '123e4567-e89b-42d3-a456-426614174000', parserVersion: 'v1', defaultSceneIndex: 0,
@@ -20,6 +20,26 @@ test('admin preview adapter returns only the authenticated backend preview route
     { productId: 17, model3dUrl: '/api/admin/products/17/model-preview' });
   assert.deepEqual(calls, []);
   await assert.rejects(() => api.getAdminProductPreviewMedia('bad-id'), /product id hợp lệ/i);
+});
+
+test('admin image adapter fetches only the authenticated local image route as an image blob', async () => {
+  const calls = [];
+  const blob = new Blob(['image bytes'], { type: 'image/webp' });
+  const client = { get: async (...args) => { calls.push(args); return blob; } };
+  const controller = new AbortController();
+  const api = createAdminProductImageApi(client);
+
+  assert.equal(await api.getAdminProductImage('/api/admin/products/media/images/27', { signal: controller.signal }), blob);
+  assert.deepEqual(calls, [['/admin/products/media/images/27', { responseType: 'blob', signal: controller.signal }]]);
+  await assert.rejects(() => api.getAdminProductImage('https://example.test/image.webp'), /đường dẫn ảnh Admin/i);
+});
+
+test('admin image adapter rejects non-image content returned by the authenticated endpoint', async () => {
+  const api = createAdminProductImageApi({
+    get: async () => new Blob(['not an image'], { type: 'application/octet-stream' }),
+  });
+
+  await assert.rejects(() => api.getAdminProductImage('/api/admin/products/media/images/27'), /Content-Type ảnh/i);
 });
 
 test('mesh API uses injected shared client, exact paths, signals, and contract validation', async () => {

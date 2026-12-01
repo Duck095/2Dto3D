@@ -1,5 +1,6 @@
 package com.exe.morphia3d.enums;
 
 public enum MediaProvider {
-    CLOUDINARY
+    CLOUDINARY,
+    LOCAL_DEV
 }

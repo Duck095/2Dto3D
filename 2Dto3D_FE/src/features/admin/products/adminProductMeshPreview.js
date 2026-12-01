@@ -1,6 +1,13 @@
 const identityKey = item => `${item.nodeIndex}:${item.meshIndex}:${item.primitiveIndex}`;
 const validHex = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
 
+/** Admin private previews are valid for every catalog status; public delivery has its own ACTIVE-only guard. */
+export function canUseSavedAdminPreview(preview, productId, status) {
+  return preview?.productId === Number(productId)
+    && ['PENDING', 'ACTIVE', 'INACTIVE'].includes(status)
+    && Boolean(preview.gltf);
+}
+
 /** Resolve a viewer raycast to the exact Backend occurrence mapped to that GLTF primitive. */
 export function findMappedOccurrenceIdentity(mappedObjects, selectedObject) {
   if (!selectedObject || !(mappedObjects instanceof Map)) return null;
@@ -29,7 +36,7 @@ export function createColorizedMeshPreview(gltf, sourceMappedObjects, draft, col
     if (!clonedObject) continue;
     mappedObjects.set(identity, clonedObject);
     const row = rowsByIdentity.get(identity);
-    const color = row?.customizable ? colorsById.get(Number(row.defaultColorId)) : null;
+    const color = row ? colorsById.get(Number(row.defaultColorId)) : null;
     if (!color || !validHex(color.hexCode) || !clonedObject.isMesh) continue;
     const sourceMaterials = Array.isArray(clonedObject.material) ? clonedObject.material : [clonedObject.material];
     const previewMaterials = sourceMaterials.map(material => {

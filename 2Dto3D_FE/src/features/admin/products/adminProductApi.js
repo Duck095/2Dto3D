@@ -47,6 +47,23 @@ export async function getAdminProduct(id, { signal } = {}) {
   return requireProduct(await apiClient.get(ENDPOINTS.ADMIN_PRODUCTS.DETAIL(id), { signal }));
 }
 
+export function createAdminProductImageApi(client = apiClient) {
+  return {
+    async getAdminProductImage(imagePath, { signal } = {}) {
+      const match = /^\/api\/admin\/products\/media\/images\/([1-9]\d*)$/.exec(imagePath || '');
+      if (!match) throw new Error('Backend trả về đường dẫn ảnh Admin không hợp lệ.');
+      const image = await client.get(`/admin/products/media/images/${match[1]}`, { responseType: 'blob', signal });
+      if (!(image instanceof Blob) || !['image/jpeg', 'image/png', 'image/webp'].includes(image.type.toLowerCase())) {
+        throw new Error('Backend trả về Content-Type ảnh không hợp lệ.');
+      }
+      return image;
+    },
+  };
+}
+
+const productImageApi = createAdminProductImageApi();
+export const getAdminProductImage = (...args) => productImageApi.getAdminProductImage(...args);
+
 export function createAdminProductMediaApi(client = apiClient) {
   return {
     async getAdminProductPreviewMedia(id) {

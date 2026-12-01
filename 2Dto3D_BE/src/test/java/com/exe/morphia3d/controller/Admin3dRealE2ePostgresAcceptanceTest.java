@@ -108,6 +108,8 @@ class Admin3dRealE2ePostgresAcceptanceTest {
             ROOT.resolve(".mvn-target/admin3d-e2e/evidence").toString()));
     private static final Path OUTAGE_EVIDENCE = Path.of(System.getProperty("admin3d.e2e.outage-evidence-directory",
             ROOT.resolve(".mvn-target/admin3d-e2e/outage-evidence").toString()));
+    private static final Path OWNER_RUNTIME_STOP_FILE = Path.of(System.getProperty("admin3d.e2e.owner-stop-file",
+            EVIDENCE.resolve("owner-stop").toString()));
     private static final Path TEMP = Path.of(System.getProperty("admin3d.e2e.temp-directory",
             BACKEND_ROOT.resolve(".mvn-target/admin3d-e2e-temp").toString())).toAbsolutePath().normalize();
     private static final Path SPOOL = TEMP.resolve("snapshot-spool");
@@ -117,6 +119,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private static PostgreSQLContainer<?> postgres;
     private static JdbcTemplate bootstrap;
+    private static final int VITE_PORT;
     private static int adminId;
     private static int secondAdminId;
     private static int userId;
@@ -126,6 +129,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
 
     static {
         try {
+            VITE_PORT = availablePort();
             prepareDisposablePostgres();
         } catch (Exception failure) {
             throw new ExceptionInInitializerError(failure);
@@ -156,6 +160,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
         registry.add("spring.datasource.username", () -> "app_runtime");
         registry.add("spring.datasource.password", () -> RUNTIME_PASSWORD);
         registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+        registry.add("app.security.test-frontend-origin", () -> "http://localhost:" + VITE_PORT);
     }
 
     @AfterEach
@@ -202,7 +207,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
             try (var stream = media.file().getInputStream()) { bytes = stream.readAllBytes(); }
             String format = media.format();
             String suffix = media.mediaKind() == MediaKind.IMAGE ? "." + format : "";
-            storedUploads.add(new StoredUpload(intent.mediaKind(), bytes, sha256(bytes)));
+            storedUploads.add(new StoredUpload(intent.mediaAssetId(), intent.mediaKind(), bytes, sha256(bytes)));
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud",
                     "fake-e2e-asset-" + intent.mediaAssetId() + "-" + UUID.randomUUID(), intent.publicId(),
                     intent.mediaKind(), intent.resourceType(), intent.deliveryType(), format, bytes.length, 1L,
@@ -212,8 +217,14 @@ class Admin3dRealE2ePostgresAcceptanceTest {
         }).when(storage).upload(any(), any());
         doAnswer(invocation -> {
             String method = invocation.getArgument(1);
-            byte[] bytes = storedUploads.stream().filter(upload -> upload.kind() == MediaKind.MODEL_3D)
-                    .findFirst().orElseThrow().bytes();
+            com.exe.morphia3d.entity.MediaAsset asset = invocation.getArgument(0);
+            StoredUpload upload = storedUploads.stream()
+                    .filter(candidate -> candidate.mediaAssetId() == asset.getId()
+                            && candidate.kind() == MediaKind.MODEL_3D)
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException(
+                            "No test-only GLB upload is associated with media asset " + asset.getId()));
+            byte[] bytes = upload.bytes();
             return new GlbStream(200, bytes.length, 50L * 1024 * 1024, null,
                     "model/gltf-binary", "HEAD".equals(method) ? null : new ByteArrayInputStream(bytes));
         }).when(glbAssetProvider).open(any(), any(), any());
@@ -222,9 +233,8 @@ class Admin3dRealE2ePostgresAcceptanceTest {
         String backendLoginToken = loginToken(ADMIN_EMAIL, ADMIN_PASSWORD);
         Files.writeString(EVIDENCE.resolve("backend-auth-precheck.json"),
                 JSON.writeValueAsString(java.util.Map.of("status", 200, "tokenReturnedInMemory", !backendLoginToken.isBlank())));
-        // SecurityConfig explicitly allows http://127.0.0.1:3000 in the test profile.
-        // Keep the browser origin on that configured test origin; backend remains isolated.
-        int vitePort = 5173;
+        // The isolated test profile allows this exact dynamic origin; backend remains isolated.
+        int vitePort = VITE_PORT;
         vitePortForSummary = vitePort;
         startVite(vitePort);
         runPlaywright(vitePort);
@@ -286,13 +296,23 @@ class Admin3dRealE2ePostgresAcceptanceTest {
                 SELECT count(*) FROM product_mesh_configuration_revisions WHERE product_id=?
                 """, Integer.class, productId)).isEqualTo(2);
 
-        assertThat(storedUploads).hasSize(3);
+        assertThat(storedUploads).hasSize(7);
         assertThat(storedUploads.stream().map(StoredUpload::kind).toList())
-                .containsExactly(MediaKind.MODEL_3D, MediaKind.IMAGE, MediaKind.PRINT_3MF);
+                .containsExactly(MediaKind.MODEL_3D, MediaKind.IMAGE, MediaKind.PRINT_3MF,
+                        MediaKind.MODEL_3D, MediaKind.IMAGE, MediaKind.MODEL_3D, MediaKind.IMAGE);
         String glbSha = result.path("fixtureGlbSha256").asText();
-        StoredUpload storedGlb = storedUploads.get(0);
+        StoredUpload storedGlb = storedUploads.stream()
+                .filter(upload -> upload.mediaAssetId() == result.path("mediaAssetId").asLong())
+                .findFirst().orElseThrow();
         assertThat(storedGlb.sha256()).isEqualTo(glbSha);
         assertThat(storedGlb.bytes()).hasSize(result.path("fixtureGlbBytes").asInt());
+        JsonNode crossProduct = JSON.readTree(Files.readString(EVIDENCE.resolve("cross-product-preview.json")));
+        StoredUpload storedSecondGlb = storedUploads.stream()
+                .filter(upload -> upload.mediaAssetId() == crossProduct.path("secondMediaAssetId").asLong())
+                .findFirst().orElseThrow();
+        assertThat(storedSecondGlb.sha256()).isEqualTo(crossProduct.path("secondUploadSha256").asText());
+        assertThat(storedSecondGlb.bytes()).hasSize(crossProduct.path("secondUploadBytes").asInt());
+        assertThat(crossProduct.path("secondPreviewSha256").asText()).isEqualTo(storedSecondGlb.sha256());
         assertThat(storedUploads.get(1).sha256()).isEqualTo(result.path("fixtureImageSha256").asText());
         assertThat(storedUploads.get(2).sha256()).isEqualTo(result.path("fixture3mfSha256").asText());
         assertThat(storedUploads.get(2).bytes()).hasSize(result.path("fixture3mfBytes").asInt());
@@ -300,7 +320,7 @@ class Admin3dRealE2ePostgresAcceptanceTest {
                 Integer.class, result.path("productId").asInt())).isEqualTo(1);
         assertThat(runtimeJdbc.queryForObject("SELECT uploaded_by FROM product_print_assets WHERE product_id=?",
                 Integer.class, result.path("productId").asInt())).isEqualTo(adminId);
-        verify(storage, times(3)).upload(any(), any());
+        verify(storage, times(7)).upload(any(), any());
         verify(storage, never()).delete(any());
 
         assertThat(meshSpools()).as("chunked >32 MiB body leaves no request spool")
@@ -333,7 +353,9 @@ class Admin3dRealE2ePostgresAcceptanceTest {
                         java.util.Map.entry("requestSpoolCleanupVerified", true))));
 
         legacyUploadWithFeatureFlagOff();
-        verify(storage, times(5)).upload(any(), any());
+        verify(storage, times(9)).upload(any(), any());
+
+        holdForOwnerAcceptance(result.path("ownerProductId").asInt(), vitePort);
 
         String token = loginToken(ADMIN_EMAIL, ADMIN_PASSWORD);
         String outageUri = "http://127.0.0.1:" + backendPort
@@ -475,10 +497,24 @@ class Admin3dRealE2ePostgresAcceptanceTest {
         while (System.nanoTime() < deadline && vite.isAlive()) {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
-                return;
+                String viteOutput = Files.readString(viteLog);
+                if (ViteReadinessLog.containsExpectedUrl(viteOutput, port)) {
+                    if (!vite.isAlive()) {
+                        throw new IllegalStateException("Isolated Vite process exited before becoming ready; inspect task evidence vite.log");
+                    }
+                    return;
+                }
             } catch (IOException ignored) { Thread.sleep(250); }
         }
         throw new IllegalStateException("Isolated Vite instance did not become ready; inspect task evidence vite.log");
+    }
+
+    private static int availablePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(false);
+            socket.bind(new InetSocketAddress("127.0.0.1", 0));
+            return socket.getLocalPort();
+        }
     }
 
     private void runPlaywright(int vitePort) throws Exception {
@@ -523,6 +559,21 @@ class Admin3dRealE2ePostgresAcceptanceTest {
             System.err.println("Admin 3D Playwright failure details (credentials redacted):\n" + diagnostic);
         }
         assertThat(exit).as("focused real browser acceptance; see task evidence playwright.log").isZero();
+    }
+
+    private void holdForOwnerAcceptance(int ownerProductId, int vitePort) throws Exception {
+        if (!Boolean.getBoolean("admin3d.e2e.owner-runtime")) return;
+        Files.createDirectories(EVIDENCE);
+        Files.writeString(EVIDENCE.resolve("owner-candidate-ready.txt"),
+                "frontend=http://127.0.0.1:" + vitePort + System.lineSeparator()
+                        + "backend=http://127.0.0.1:" + backendPort + System.lineSeparator()
+                        + "database=admin3d_e2e_acceptance (disposable PostgreSQL 16.15 Testcontainers)" + System.lineSeparator()
+                        + "ownerProductId=" + ownerProductId + System.lineSeparator()
+                        + "release=V32; Order/Payment disabled; fake media providers only" + System.lineSeparator()
+                        + "Create this file to release the candidate: " + OWNER_RUNTIME_STOP_FILE + System.lineSeparator(),
+                StandardCharsets.UTF_8);
+        while (!Files.exists(OWNER_RUNTIME_STOP_FILE)) Thread.sleep(1000);
+        Files.deleteIfExists(OWNER_RUNTIME_STOP_FILE);
     }
 
     private void legacyUploadWithFeatureFlagOff() throws Exception {
@@ -615,22 +666,21 @@ class Admin3dRealE2ePostgresAcceptanceTest {
     private static void ensureAcceptanceFixtures(Path directory) throws IOException {
         Files.createDirectories(directory);
         Path glbPath = directory.resolve("fixture.glb");
-        if (!Files.exists(glbPath)) {
-            String gltf = """
-                    {"asset":{"version":"2.0","generator":"2Dto3D isolated acceptance fixture"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"E2E body node","mesh":0}],"meshes":[{"name":"E2E double primitive mesh","primitives":[{"attributes":{"POSITION":0},"mode":4},{"attributes":{"POSITION":0},"mode":4}]}],"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]}]}
-                    """.strip();
-            byte[] json = gltf.getBytes(StandardCharsets.UTF_8);
-            int jsonLength = (json.length + 3) & ~3;
-            int totalLength = 12 + 8 + jsonLength + 8 + 36;
-            java.nio.ByteBuffer glb = java.nio.ByteBuffer.allocate(totalLength).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            glb.putInt(0x46546c67).putInt(2).putInt(totalLength);
-            glb.putInt(jsonLength).putInt(0x4e4f534a).put(json);
-            while (glb.position() < 20 + jsonLength) glb.put((byte) 0x20);
-            glb.putInt(36).putInt(0x004e4942);
-            float[][] vertices = {{-1f, -1f, 0f}, {1f, -1f, 0f}, {0f, 1f, 0f}};
-            for (float[] vertex : vertices) for (float coordinate : vertex) glb.putFloat(coordinate);
-            Files.write(glbPath, glb.array());
-        }
+        String gltf = """
+                {"asset":{"version":"2.0","generator":"2Dto3D isolated acceptance fixture"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"E2E body node","mesh":0}],"meshes":[{"name":"E2E body and trim","primitives":[{"attributes":{"POSITION":0},"mode":4},{"attributes":{"POSITION":1},"mode":4}]}],"buffers":[{"byteLength":72}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":36,"byteLength":36,"target":34962}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-2.5,-1,0],"max":[-0.5,1,0]},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3","min":[0.5,-1,0],"max":[2.5,1,0]}]}
+                """.strip();
+        byte[] json = gltf.getBytes(StandardCharsets.UTF_8);
+        int jsonLength = (json.length + 3) & ~3;
+        int totalLength = 12 + 8 + jsonLength + 8 + 72;
+        java.nio.ByteBuffer glb = java.nio.ByteBuffer.allocate(totalLength).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        glb.putInt(0x46546c67).putInt(2).putInt(totalLength);
+        glb.putInt(jsonLength).putInt(0x4e4f534a).put(json);
+        while (glb.position() < 20 + jsonLength) glb.put((byte) 0x20);
+        glb.putInt(72).putInt(0x004e4942);
+        float[][] vertices = {{-2.5f, -1f, 0f}, {-0.5f, -1f, 0f}, {-1.5f, 1f, 0f},
+                {0.5f, -1f, 0f}, {2.5f, -1f, 0f}, {1.5f, 1f, 0f}};
+        for (float[] vertex : vertices) for (float coordinate : vertex) glb.putFloat(coordinate);
+        Files.write(glbPath, glb.array());
         Path imagePath = directory.resolve("fixture.png");
         if (!Files.exists(imagePath)) {
             BufferedImage image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
@@ -722,5 +772,5 @@ class Admin3dRealE2ePostgresAcceptanceTest {
         catch (IOException failure) { throw new IllegalStateException("Invalid JSON persisted by E2E", failure); }
     }
 
-    private record StoredUpload(MediaKind kind, byte[] bytes, String sha256) { }
+    private record StoredUpload(long mediaAssetId, MediaKind kind, byte[] bytes, String sha256) { }
 }

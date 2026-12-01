@@ -63,6 +63,12 @@ test('adapts only detail media and model fields actually supplied by the API', (
     assert.equal('verifiedReviews' in result, false);
 });
 
+test('preserves same-origin Admin3D DEV image delivery URLs for the storefront', () => {
+    const result = adaptProductDetail({ ...summary, thumbnailUrl: '/api/products/media/images/51' });
+
+    assert.deepEqual(result.publicMedia.images, ['/api/products/media/images/51']);
+});
+
 test('adapts validated occurrence appearance snapshots and drops malformed or duplicate identities', () => {
     const appearance = { nodeIndex: 2, meshIndex: 4, primitiveIndex: 1, customizable: true,
         defaultColor: { id: 8, name: 'Ocean', hexCode: '#123456' },

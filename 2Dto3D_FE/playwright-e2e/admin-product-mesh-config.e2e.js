@@ -88,7 +88,7 @@ test('offline Admin mesh editor loads Backend contract, edits, saves exact paylo
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await page.getByRole('button', { name: 'Chỉnh sửa' }).click();
-  await expect(page.getByText('Revision')).toBeVisible();
+  await expect(page.getByText('Revision', { exact: true })).toBeVisible();
   await expect(page.locator('.admin-mesh-config__meta > div').filter({ hasText: 'Revision' }).locator('dd')).toHaveText('1');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: resolve(evidence, 'admin-mesh-editor-mobile.png'), fullPage: true });
@@ -112,4 +112,14 @@ test('offline Admin mesh editor loads Backend contract, edits, saves exact paylo
   expect(putRequests).toHaveLength(3);
   expect(authorizationHeaders.length).toBeGreaterThan(3);
   expect(authorizationHeaders.every(value => value === `Bearer ${token}`)).toBe(true);
+
+  configuration = { productId: 17, mediaAssetId: 23, structureSnapshotId: structure.structureSnapshotId,
+    revision: 0, configured: false, materialId: null, meshes: [] };
+  materials[0] = { ...materials[0], colors: [] };
+  await page.reload();
+  await page.getByRole('button', { name: 'Chỉnh sửa' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'chưa được liên kết màu' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Mở Vật liệu & màu' })).toHaveAttribute('href', '/admin/materials');
+  await expect(page.locator('.admin-mesh-config__row').first().locator('label').filter({ hasText: 'Màu mặc định' }).locator('select'))
+    .toBeDisabled();
 });

@@ -15,15 +15,20 @@ import java.io.InputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipFile;
 
 import static com.exe.morphia3d.service.MediaValidationException.Reason.CONTENT_MISMATCH;
 import static com.exe.morphia3d.service.MediaValidationException.Reason.IMAGE_DIMENSIONS_EXCEEDED;
@@ -138,31 +143,46 @@ public class MediaValidationService {
         long expandedBytes = 0;
         int entries = 0;
         byte[] buffer = new byte[8192];
-        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive))) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                entries++;
-                if (entries > properties.getPrint3mfMaxEntries() || entries > directory.entryCount()) {
-                    throw invalid3mf();
-                }
-                String name = entry.getName();
-                validateZipEntryName(name);
-                if (!names.add(name) || !foldedNames.add(name.toLowerCase(Locale.ROOT))) {
-                    throw invalid3mf();
-                }
-                hasContentTypes |= "[Content_Types].xml".equals(name);
-                hasModel |= "3D/3dmodel.model".equals(name);
-                int read;
-                while ((read = zip.read(buffer)) != -1) {
-                    expandedBytes += read;
-                    if (expandedBytes > properties.getPrint3mfMaxExpandedBytes()) {
-                        throw new MediaValidationException(TOO_LARGE);
+        Path temporaryArchive = Files.createTempFile("admin3d-3mf-validation-", ".3mf");
+        try {
+            Files.write(temporaryArchive, archive);
+            try (ZipFile zip = new ZipFile(temporaryArchive.toFile(), StandardCharsets.UTF_8)) {
+                Enumeration<? extends ZipEntry> zipEntries = zip.entries();
+                while (zipEntries.hasMoreElements()) {
+                    ZipEntry entry = zipEntries.nextElement();
+                    entries++;
+                    if (entries > properties.getPrint3mfMaxEntries() || entries > directory.entryCount()) {
+                        throw invalid3mf();
+                    }
+                    String name = entry.getName();
+                    validateZipEntryName(name);
+                    if (!names.add(name) || !foldedNames.add(name.toLowerCase(Locale.ROOT))) {
+                        throw invalid3mf();
+                    }
+                    hasContentTypes |= "[Content_Types].xml".equals(name);
+                    hasModel |= "3D/3dmodel.model".equals(name);
+                    CRC32 entryCrc = new CRC32();
+                    long entryExpandedBytes = 0;
+                    try (InputStream input = zip.getInputStream(entry)) {
+                        int read;
+                        while ((read = input.read(buffer)) != -1) {
+                            entryExpandedBytes += read;
+                            expandedBytes += read;
+                            if (expandedBytes > properties.getPrint3mfMaxExpandedBytes()) {
+                                throw new MediaValidationException(TOO_LARGE);
+                            }
+                            entryCrc.update(buffer, 0, read);
+                        }
+                    }
+                    if (entryExpandedBytes != entry.getSize() || entryCrc.getValue() != entry.getCrc()) {
+                        throw invalid3mf();
                     }
                 }
-                zip.closeEntry();
             }
         } catch (ZipException exception) {
             throw new MediaValidationException(MediaValidationException.Reason.INVALID_3MF, exception);
+        } finally {
+            Files.deleteIfExists(temporaryArchive);
         }
         if (entries != directory.entryCount() || !hasContentTypes || !hasModel) {
             throw invalid3mf();

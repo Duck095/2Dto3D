@@ -40,7 +40,9 @@ public class ModelGlbDeliveryService {
     public GlbStream openAdminPreview(Integer productId, String method, String range) {
         validateRequest(method, range);
         Model3d model = models.findByIdAndSourceType(productId, ModelType.DESIGNER_MODEL)
-                .filter(candidate -> candidate.getStatus() == ModelStatus.PENDING || candidate.getStatus() == ModelStatus.ACTIVE)
+                .filter(candidate -> candidate.getStatus() == ModelStatus.PENDING
+                        || candidate.getStatus() == ModelStatus.ACTIVE
+                        || candidate.getStatus() == ModelStatus.INACTIVE)
                 .orElseThrow(this::notFound);
         MediaAsset asset = requireValidAsset(model);
         if (!"authenticated".equals(asset.getDeliveryType())) {
@@ -67,17 +69,25 @@ public class ModelGlbDeliveryService {
     private MediaAsset requireValidAsset(Model3d model) {
         MediaAsset asset = model.getMediaAsset();
         if (asset == null || asset.getId() == null || asset.getId() <= 0 || asset.getOperationId() == null
-                || asset.getProvider() != MediaProvider.CLOUDINARY || asset.getMediaKind() != MediaKind.MODEL_3D
-                || asset.getState() != MediaAssetState.ATTACHED || !equals(identity.getCloudName(), asset.getCloudName())
-                || asset.getProviderAssetId() == null || asset.getProviderAssetId().isBlank()
+                || asset.getMediaKind() != MediaKind.MODEL_3D || asset.getState() != MediaAssetState.ATTACHED
                 || asset.getByteCount() == null || asset.getByteCount() < 12
-                || asset.getByteCount() > limits.getModelMaxBytes() || asset.getProviderVersion() == null
-                || asset.getProviderVersion() <= 0 || !"raw".equals(asset.getResourceType())
+                || asset.getByteCount() > limits.getModelMaxBytes() || !"raw".equals(asset.getResourceType())
                 || !"glb".equalsIgnoreCase(asset.getFormat())) {
             throw notFound();
         }
         String expectedId = "product-media/models/" + asset.getOperationId() + "/" + asset.getId() + ".glb";
         if (!expectedId.equals(asset.getPublicId())) throw notFound();
+
+        if (asset.getProvider() == MediaProvider.LOCAL_DEV) {
+            if (!"authenticated".equals(asset.getDeliveryType()) || !mediaUrlResolver.isValidModelAsset(asset)) {
+                throw notFound();
+            }
+            return asset;
+        }
+
+        if (asset.getProvider() != MediaProvider.CLOUDINARY || !equals(identity.getCloudName(), asset.getCloudName())
+                || asset.getProviderAssetId() == null || asset.getProviderAssetId().isBlank()
+                || asset.getProviderVersion() == null || asset.getProviderVersion() <= 0) throw notFound();
         if ("authenticated".equals(asset.getDeliveryType()) && !validAuthenticatedMetadata(asset)) throw notFound();
         if (!"authenticated".equals(asset.getDeliveryType()) && !"upload".equals(asset.getDeliveryType())) throw notFound();
         return asset;

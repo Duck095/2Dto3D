@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { Box3, Box3Helper, MathUtils, Vector3 } from 'three';
-import { createColorizedMeshPreview, findMappedOccurrenceIdentity } from '../../features/admin/products/adminProductMeshPreview.js';
+import { canUseSavedAdminPreview, createColorizedMeshPreview, findMappedOccurrenceIdentity } from '../../features/admin/products/adminProductMeshPreview.js';
 import { useAuth } from '../../context/AuthContext';
 import { getAdminProductMeshConfiguration, getAdminProductMeshStructure, getAdminProductMeshResources, getAdminMeshLoadErrorMessage, listAdminMaterials, putAdminProductMeshConfiguration } from '../../features/admin/products/adminProductApi';
 import { buildMeshConfigurationPayload, classifyAdminApiError, isLocalPreviewProvenanceCurrent, mapBackendOccurrencesToLocalMeshes, meshConfigurationColorsExist } from '../../features/admin/products/adminProductContract';
@@ -20,12 +21,14 @@ function localOccurrenceCandidates(gltf) {
     if (!object.isMesh || !object.geometry) return;
     const primitiveAssociation = associations.get(object);
     if (!Number.isInteger(primitiveAssociation?.primitives)) return;
-    let nodeIndex;
+    let nodeIndex = primitiveAssociation.nodes;
     let meshIndex = primitiveAssociation.meshes;
-    for (let parent = object.parent; parent; parent = parent.parent) {
-      const parentAssociation = associations.get(parent);
-      if (!Number.isInteger(meshIndex) && Number.isInteger(parentAssociation?.meshes)) meshIndex = parentAssociation.meshes;
-      if (Number.isInteger(parentAssociation?.nodes)) { nodeIndex = parentAssociation.nodes; break; }
+    if (!Number.isInteger(nodeIndex)) {
+      for (let parent = object.parent; parent; parent = parent.parent) {
+        const parentAssociation = associations.get(parent);
+        if (!Number.isInteger(meshIndex) && Number.isInteger(parentAssociation?.meshes)) meshIndex = parentAssociation.meshes;
+        if (Number.isInteger(parentAssociation?.nodes)) { nodeIndex = parentAssociation.nodes; break; }
+      }
     }
     if (Number.isInteger(nodeIndex) && Number.isInteger(meshIndex)) result.push({
       object, nodeIndex, meshIndex, primitiveIndex: primitiveAssociation.primitives,
@@ -132,8 +135,7 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
   const colorsById = useMemo(() => new Map(colors.map(color => [color.colorId, color])), [colors]);
   const isDirty = useMemo(() => Boolean(currentState.draft && currentState.configuration
     && JSON.stringify(currentState.draft) !== JSON.stringify(configurationToDraft(currentState.configuration, currentState.structure?.primitiveOccurrences || [], currentState.draft.materialId))), [currentState]);
-  const savedPreviewSafe = publishedPreviewGltf?.productId === Number(productId)
-    && ['PENDING', 'ACTIVE'].includes(backendProduct?.status) && Boolean(publishedPreviewGltf.gltf);
+  const savedPreviewSafe = canUseSavedAdminPreview(publishedPreviewGltf, productId, backendProduct?.status);
   const activePreviewGltf = savedPreviewSafe ? publishedPreviewGltf.gltf : canPreviewGltf?.gltf;
   const localCandidates = useMemo(() => localOccurrenceCandidates(activePreviewGltf), [activePreviewGltf]);
   const provenanceSafe = useMemo(() => isLocalPreviewProvenanceCurrent(canPreviewGltf, backendProduct, currentState.structure), [canPreviewGltf, backendProduct, currentState.structure]);
@@ -347,7 +349,7 @@ export default function AdminProductMeshConfiguration({ productId, backendProduc
         <option value="">Chọn material đang khả dụng</option>{currentState.materials.map(material => <option key={material.id} value={material.id} disabled={material.isAvailable !== 'AVAILABLE'}>{material.name}{material.isAvailable !== 'AVAILABLE' ? ' (không khả dụng)' : ''}</option>)}
       </select><small>Chỉ các màu do Backend trả về cho material đã chọn được dùng trong cấu hình.</small></label>
       {currentState.resources?.materials === 'ready' && currentState.materials.filter(material => material.isAvailable === 'AVAILABLE').length === 0 && <p className="admin-product-note" role="status">Kho hiện không có material khả dụng. Không thể tạo hoặc thay đổi cấu hình màu.</p>}
-      {selectedMaterial?.isAvailable === 'AVAILABLE' && colors.length === 0 && currentState.resources?.materials === 'ready' && <p className="admin-product-note" role="status">Material này chưa có màu trong kho. Không thể tạo hoặc thay đổi cấu hình màu.</p>}
+      {selectedMaterial?.isAvailable === 'AVAILABLE' && colors.length === 0 && currentState.resources?.materials === 'ready' && <p className="admin-product-note admin-mesh-config__catalog-help" role="status">Vật liệu đang chọn chưa được liên kết màu trong danh mục. <Link to="/admin/materials">Mở Vật liệu &amp; màu</Link>, sửa vật liệu này và liên kết các màu cần dùng. Sau đó quay lại và tải lại dữ liệu Backend để tiếp tục cấu hình.</p>}
       {currentState.configuration?.configured && selectedMaterial?.isAvailable !== 'AVAILABLE' && <p className="admin-product-error" role="alert">Material đã lưu hiện không khả dụng. Có thể đọc revision, nhưng không thể tạo revision mới bằng material này.</p>}
       {activePreviewGltf && <div className="admin-mesh-config__preview"><MeshPreview gltf={colorizedPreview.gltf} mappedObjects={mappedObjects} selectedIdentity={selectedIdentity} onSelect={setSelectedIdentity} /></div>}
       {!mapping.mapped && <p className="admin-product-note">{savedPreviewSafe

@@ -7,6 +7,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface ModelImageRepository extends JpaRepository<ModelImage, Integer> {
@@ -17,4 +18,7 @@ public interface ModelImageRepository extends JpaRepository<ModelImage, Integer>
     List<ModelImage> findByModel_IdOrderByIsPrimaryDescIdAsc(Integer modelId);
 
     boolean existsByMediaAsset_Id(Long mediaAssetId);
+
+    @EntityGraph(attributePaths = {"model", "mediaAsset"})
+    Optional<ModelImage> findByMediaAsset_Id(Long mediaAssetId);
 }

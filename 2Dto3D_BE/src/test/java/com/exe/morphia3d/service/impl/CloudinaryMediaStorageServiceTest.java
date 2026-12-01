@@ -244,6 +244,19 @@ class CloudinaryMediaStorageServiceTest {
         assertLocalFolderUpload(MediaKind.PRINT_3MF, "3mf", "raw", "authenticated", "product-media/print-files");
     }
 
+    @Test
+    void admin3dDevAssetsStayUnderDedicatedCloudinaryFolderAndKeepPrivateDelivery() throws Exception {
+        var policy = CloudinaryMediaStorageService.FolderPolicy.valueOf("ADMIN3D_DEV_PRODUCT_MEDIA");
+        storage = new CloudinaryMediaStorageService(cloudinary, new MediaStorageProperties(), policy);
+
+        assertLocalFolderUpload(MediaKind.IMAGE, "png", "image", "upload",
+                "2dto3d/dev/admin3d/product-media/images");
+        assertLocalFolderUpload(MediaKind.MODEL_3D, "glb", "raw", "authenticated",
+                "2dto3d/dev/admin3d/product-media/models");
+        assertLocalFolderUpload(MediaKind.PRINT_3MF, "3mf", "raw", "authenticated",
+                "2dto3d/dev/admin3d/product-media/print-files");
+    }
+
     private void assertLocalFolderUpload(MediaKind kind, String format, String resourceType,
                                          String deliveryType, String assetFolder) throws Exception {
         reset(uploader);

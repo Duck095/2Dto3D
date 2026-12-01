@@ -26,6 +26,7 @@
 **/playwright-report/
 **/test-results/
 **/uploads/
+**/.dev-data/
 
 # Logs and local tool state
 *.log

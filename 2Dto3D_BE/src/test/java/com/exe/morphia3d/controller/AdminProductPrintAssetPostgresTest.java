@@ -180,7 +180,12 @@ class AdminProductPrintAssetPostgresTest {
 
         mvc.perform(multipart("/api/admin/products/{id}/print-assets", productId).file(validFile))
                 .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/products/{id}/print-assets", productId))
+                .andExpect(status().isUnauthorized());
         mvc.perform(multipart("/api/admin/products/{id}/print-assets", productId).file(validFile)
+                        .with(user(principal(insertUser("USER"), Role.USER))))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/products/{id}/print-assets", productId)
                         .with(user(principal(insertUser("USER"), Role.USER))))
                 .andExpect(status().isForbidden());
         mvc.perform(multipart("/api/admin/products/{id}/print-assets", aiProductId).file(validFile)

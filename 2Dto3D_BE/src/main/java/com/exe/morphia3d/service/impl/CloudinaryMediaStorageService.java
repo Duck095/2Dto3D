@@ -35,12 +35,14 @@ import static com.exe.morphia3d.service.MediaStorageException.Reason.UNSUPPORTED
 
 public class CloudinaryMediaStorageService implements MediaStorageService {
 
+
     private static final String CLOUDINARY_DELIVERY_HOST = "res.cloudinary.com";
     private static final long MAX_SDK_UPLOAD_BYTES = 50L * 1024 * 1024;
 
     public enum FolderPolicy {
         DEFAULT,
         LOCAL_PRODUCT_MEDIA,
+        ADMIN3D_DEV_PRODUCT_MEDIA,
         QA_DYNAMIC_PRODUCT_MEDIA
     }
 
@@ -183,12 +185,15 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                 "connection_request_timeout", properties.getConnectionRequestTimeoutMillis(),
                 "timeout", properties.getRequestTimeoutMillis());
         if (folderPolicy == FolderPolicy.LOCAL_PRODUCT_MEDIA
+                || folderPolicy == FolderPolicy.ADMIN3D_DEV_PRODUCT_MEDIA
                 || folderPolicy == FolderPolicy.QA_DYNAMIC_PRODUCT_MEDIA) {
-            String assetFolder = switch (intent.mediaKind()) {
+            String mediaFolder = switch (intent.mediaKind()) {
                 case IMAGE -> "product-media/images";
                 case MODEL_3D -> "product-media/models";
                 case PRINT_3MF -> "product-media/print-files";
             };
+            String assetFolder = folderPolicy == FolderPolicy.ADMIN3D_DEV_PRODUCT_MEDIA
+                    ? "2dto3d/dev/admin3d/" + mediaFolder : mediaFolder;
             options.put("asset_folder", assetFolder);
         }
         return options;

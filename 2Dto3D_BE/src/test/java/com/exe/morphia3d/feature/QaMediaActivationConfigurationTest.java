@@ -90,12 +90,12 @@ class QaMediaActivationConfigurationTest {
     void localConfigurationSelectsScopedProductMediaFolders() {
         runner.withPropertyValues("cloudinary.cloud-name=local-cloud", "cloudinary.api-key=123456789012",
                         "cloudinary.api-secret=nonfunctional-test-secret",
-                        "media.storage.cloudinary-folder-policy=local-product-media")
+                        "media.storage.cloudinary-folder-policy=admin3d-dev-product-media")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(((CloudinaryMediaStorageService) context.getBean(MediaStorageService.class))
                             .folderPolicy())
-                            .isEqualTo(CloudinaryMediaStorageService.FolderPolicy.LOCAL_PRODUCT_MEDIA);
+                            .isEqualTo(CloudinaryMediaStorageService.FolderPolicy.ADMIN3D_DEV_PRODUCT_MEDIA);
                 });
     }
 

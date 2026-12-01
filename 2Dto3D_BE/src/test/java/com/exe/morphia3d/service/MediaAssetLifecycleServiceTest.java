@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -54,6 +55,9 @@ class MediaAssetLifecycleServiceTest {
 
     @Autowired
     private MediaLifecycleProperties lifecycleProperties;
+
+    @Autowired
+    private MediaStorageProperties storageProperties;
 
     @Autowired
     private RecordingMediaStorageService mediaStorage;
@@ -169,6 +173,67 @@ class MediaAssetLifecycleServiceTest {
         assertThatThrownBy(() -> requestCleanup(operationId, List.of(id)))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(lifecycle.claimCleanup(id, "worker-1")).isNull();
+    }
+
+    @Test
+    void localDevUploadIntentAndResultKeepAnExplicitNonCloudinaryIdentity() {
+        Object oldProvider = ReflectionTestUtils.getField(storageProperties, "provider");
+        Object oldNamespace = ReflectionTestUtils.getField(storageProperties, "localNamespace");
+        ReflectionTestUtils.setField(storageProperties, "provider", "local-dev");
+        ReflectionTestUtils.setField(storageProperties, "localNamespace", "admin3d-dev-local");
+        try {
+            UUID operationId = UUID.randomUUID();
+            MediaAssetOperationLease operation = createOperation(operationId,
+                    new MediaAssetIntentSpec(MediaKind.MODEL_3D, "glb", 12L));
+            long assetId = operation.mediaAssetIds().get(0);
+            MediaAsset intentAsset = assets.findById(assetId).orElseThrow();
+            assertThat(intentAsset.getProvider()).isEqualTo(MediaProvider.LOCAL_DEV);
+            assertThat(intentAsset.getCloudName()).isEqualTo("admin3d-dev-local");
+
+            MediaUploadIntent upload = lifecycle.claimUpload(operation, assetId);
+            MediaUploadResult localResult = new MediaUploadResult(MediaProvider.LOCAL_DEV, "admin3d-dev-local",
+                    operationId + ":" + assetId, upload.publicId(), MediaKind.MODEL_3D, "raw", "authenticated",
+                    "glb", 12L, 1L, "local-dev://admin3d-dev-local/" + upload.publicId());
+            lifecycle.recordUpload(upload, localResult);
+
+            MediaAsset stored = assets.findById(assetId).orElseThrow();
+            assertThat(stored.getProvider()).isEqualTo(MediaProvider.LOCAL_DEV);
+            assertThat(stored.getState()).isEqualTo(MediaAssetState.READY);
+            assertThat(stored.getSecureUrl()).startsWith("local-dev://admin3d-dev-local/");
+        } finally {
+            ReflectionTestUtils.setField(storageProperties, "provider", oldProvider);
+            ReflectionTestUtils.setField(storageProperties, "localNamespace", oldNamespace);
+        }
+    }
+
+    @Test
+    void cleanupLeaseAcceptsPersistedLocalDevIdentityWhenCloudinaryIsTheSelectedUploadProvider() {
+        Object oldProvider = ReflectionTestUtils.getField(storageProperties, "provider");
+        Object oldNamespace = ReflectionTestUtils.getField(storageProperties, "localNamespace");
+        ReflectionTestUtils.setField(storageProperties, "provider", "local-dev");
+        ReflectionTestUtils.setField(storageProperties, "localNamespace", "admin3d-dev-local");
+        UUID operationId = UUID.randomUUID();
+        MediaAssetOperationLease operation = createOperation(operationId,
+                new MediaAssetIntentSpec(MediaKind.MODEL_3D, "glb", 12L));
+        long assetId = operation.mediaAssetIds().get(0);
+        MediaUploadIntent upload = lifecycle.claimUpload(operation, assetId);
+        MediaUploadResult localResult = new MediaUploadResult(MediaProvider.LOCAL_DEV, "admin3d-dev-local",
+                operationId + ":" + assetId, upload.publicId(), MediaKind.MODEL_3D, "raw", "authenticated",
+                "glb", 12L, 1L, "local-dev://admin3d-dev-local/" + upload.publicId());
+        lifecycle.recordUpload(upload, localResult);
+        requestCleanup(operationId, List.of(assetId));
+        jdbc.update("UPDATE media_asset SET lease_until = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(600)), assetId);
+
+        ReflectionTestUtils.setField(storageProperties, "provider", "cloudinary");
+        try {
+            assertThat(reconciler.reconcileOnce()).isEqualTo(1);
+            assertThat(mediaStorage.deleted()).extracting(MediaAssetIdentity::provider)
+                    .containsOnly(MediaProvider.LOCAL_DEV);
+        } finally {
+            ReflectionTestUtils.setField(storageProperties, "provider", oldProvider);
+            ReflectionTestUtils.setField(storageProperties, "localNamespace", oldNamespace);
+        }
     }
 
     @Test

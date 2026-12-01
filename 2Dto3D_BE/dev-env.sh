@@ -22,7 +22,7 @@ load_local_env() {
         name="${BASH_REMATCH[1]}"
         value="${BASH_REMATCH[2]}"
         case "$name" in
-            BACKEND_PORT|DB_URL|DB_USERNAME|DB_PASSWORD|JWT_SECRET|CLOUD_NAME|API_KEY|API_SECRET)
+            BACKEND_PORT|DB_URL|DB_USERNAME|DB_PASSWORD|JWT_SECRET|CLOUD_NAME|API_KEY|API_SECRET|ADMIN3D_DEV_MEDIA_ROOT|APP_FEATURES_ADMINPRODUCTSNAPSHOTUPLOAD_ENABLED)
                 ;;
             *)
                 printf 'Unsupported variable name in .env.local at line %s.\n' "$line_number" >&2
