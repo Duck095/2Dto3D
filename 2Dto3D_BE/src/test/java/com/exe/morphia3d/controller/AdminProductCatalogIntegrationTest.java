@@ -192,7 +192,10 @@ class AdminProductCatalogIntegrationTest {
         Model3d draft = saveModel("Protected draft", ModelType.DESIGNER_MODEL, ModelStatus.PENDING);
 
         mvc.perform(get("/api/admin/products")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/products/media/images/51")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/admin/products").with(user("customer").roles("USER")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/products/media/images/51").with(user("customer").roles("USER")))
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/admin/products").with(user("designer").roles("DESIGNER")))
                 .andExpect(status().isForbidden());

@@ -12,6 +12,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Base64;
 import java.util.List;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -176,6 +177,16 @@ class MediaValidationServiceTest {
     }
 
     @Test
+    void acceptsStoredThreeMfEntryWithDataDescriptor() throws Exception {
+        byte[] archive = storedThreeMfWithModelDataDescriptor();
+
+        ValidatedMedia media = validator.validate3mf(threeMfUpload("chair.3mf", "model/3mf", archive));
+
+        assertThat(media.mediaKind()).isEqualTo(MediaKind.PRINT_3MF);
+        assertThat(media.byteCount()).isEqualTo(archive.length);
+    }
+
+    @Test
     void rejectsThreeMfWithoutRequiredModelMember() throws Exception {
         byte[] archive = threeMf("metadata/thumbnail.png", new byte[]{1});
 
@@ -193,6 +204,19 @@ class MediaValidationServiceTest {
         byte[] duplicate = threeMf("3D/3dmodel.model", "<model/>".getBytes(),
                 "3d/3dmodel.model", "<model/>".getBytes());
         assertThatThrownBy(() -> validator.validate3mf(threeMfUpload("chair.3mf", "model/3mf", duplicate)))
+                .isInstanceOf(MediaValidationException.class);
+    }
+
+    @Test
+    void rejectsThreeMfWhenEntryContentDoesNotMatchCentralDirectoryCrc() throws Exception {
+        byte[] archive = validThreeMf();
+        int eocd = findEndOfCentralDirectory(archive);
+        int centralOffset = (int) littleEndianInt(archive, eocd + 16);
+        int firstNameLength = littleEndianShort(archive, centralOffset + 28);
+        int modelCentralOffset = centralOffset + 46 + firstNameLength;
+        archive[modelCentralOffset + 16] ^= 1;
+
+        assertThatThrownBy(() -> validator.validate3mf(threeMfUpload("chair.3mf", "model/3mf", archive)))
                 .isInstanceOf(MediaValidationException.class);
     }
 
@@ -255,6 +279,90 @@ class MediaValidationServiceTest {
 
     private byte[] validThreeMf() throws IOException {
         return threeMf("3D/3dmodel.model", "<model/>".getBytes());
+    }
+
+    private byte[] storedThreeMfWithModelDataDescriptor() throws IOException {
+        byte[] contentTypes = "<Types/>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] model = "<model/>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            putStored(zip, "[Content_Types].xml", contentTypes);
+            putStored(zip, "3D/3dmodel.model", model);
+        }
+
+        byte[] original = bytes.toByteArray();
+        int eocd = findEndOfCentralDirectory(original);
+        int centralOffset = (int) littleEndianInt(original, eocd + 16);
+        int firstNameLength = littleEndianShort(original, 26);
+        int modelLocalOffset = 30 + firstNameLength + contentTypes.length;
+        int modelNameLength = littleEndianShort(original, modelLocalOffset + 26);
+        int modelDataOffset = modelLocalOffset + 30 + modelNameLength;
+        int descriptorOffset = modelDataOffset + model.length;
+        int secondCentralOffset = centralOffset + 16 + 46 + firstNameLength;
+        int modelCrc = crc32(model);
+
+        byte[] result = new byte[original.length + 16];
+        System.arraycopy(original, 0, result, 0, centralOffset);
+        writeLittleEndianShort(result, modelLocalOffset + 6, littleEndianShort(original, modelLocalOffset + 6) | 0x0008);
+        writeLittleEndianInt(result, modelLocalOffset + 14, 0);
+        writeLittleEndianInt(result, modelLocalOffset + 18, 0);
+        writeLittleEndianInt(result, modelLocalOffset + 22, 0);
+        writeLittleEndianInt(result, descriptorOffset, 0x08074b50L);
+        writeLittleEndianInt(result, descriptorOffset + 4, modelCrc);
+        writeLittleEndianInt(result, descriptorOffset + 8, model.length);
+        writeLittleEndianInt(result, descriptorOffset + 12, model.length);
+        System.arraycopy(original, centralOffset, result, centralOffset + 16, original.length - centralOffset);
+        writeLittleEndianShort(result, secondCentralOffset + 8,
+                littleEndianShort(result, secondCentralOffset + 8) | 0x0008);
+        writeLittleEndianInt(result, eocd + 16 + 16, centralOffset + 16L);
+        return result;
+    }
+
+    private void putStored(ZipOutputStream zip, String name, byte[] content) throws IOException {
+        CRC32 crc = new CRC32();
+        crc.update(content);
+        ZipEntry entry = new ZipEntry(name);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(content.length);
+        entry.setCompressedSize(content.length);
+        entry.setCrc(crc.getValue());
+        zip.putNextEntry(entry);
+        zip.write(content);
+        zip.closeEntry();
+    }
+
+    private int findEndOfCentralDirectory(byte[] archive) {
+        for (int i = archive.length - 22; i >= Math.max(0, archive.length - 65_557); i--) {
+            if (littleEndianInt(archive, i) == 0x06054b50L) return i;
+        }
+        throw new AssertionError("ZIP end of central directory not found");
+    }
+
+    private int littleEndianShort(byte[] bytes, int offset) {
+        return (bytes[offset] & 0xff) | ((bytes[offset + 1] & 0xff) << 8);
+    }
+
+    private long littleEndianInt(byte[] bytes, int offset) {
+        return Integer.toUnsignedLong((bytes[offset] & 0xff) | ((bytes[offset + 1] & 0xff) << 8)
+                | ((bytes[offset + 2] & 0xff) << 16) | ((bytes[offset + 3] & 0xff) << 24));
+    }
+
+    private int crc32(byte[] bytes) {
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        return (int) crc.getValue();
+    }
+
+    private void writeLittleEndianShort(byte[] bytes, int offset, int value) {
+        bytes[offset] = (byte) value;
+        bytes[offset + 1] = (byte) (value >>> 8);
+    }
+
+    private void writeLittleEndianInt(byte[] bytes, int offset, long value) {
+        bytes[offset] = (byte) value;
+        bytes[offset + 1] = (byte) (value >>> 8);
+        bytes[offset + 2] = (byte) (value >>> 16);
+        bytes[offset + 3] = (byte) (value >>> 24);
     }
 
     private byte[] threeMf(String member, byte[] content) throws IOException {

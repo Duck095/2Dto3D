@@ -56,6 +56,40 @@ class ModelGlbDeliveryServiceTest {
     }
 
     @Test
+    void adminCanStreamAttachedInactiveGlbWithoutMakingItPublic() throws Exception {
+        Model3d inactive = model(ModelStatus.INACTIVE, asset);
+        GlbStream expected = stream();
+        when(models.findByIdAndSourceType(PRODUCT_ID, ModelType.DESIGNER_MODEL)).thenReturn(Optional.of(inactive));
+        when(provider.open(asset, "GET", null)).thenReturn(expected);
+
+        assertThat(service.openAdminPreview(PRODUCT_ID, "GET", null)).isSameAs(expected);
+        verify(provider).open(asset, "GET", null);
+        verify(models, never()).findByIdAndSourceTypeAndStatus(PRODUCT_ID, ModelType.DESIGNER_MODEL,
+                ModelStatus.ACTIVE);
+    }
+
+    @Test
+    void adminCanStreamAttachedLocalDevPrivateDraftGlb() throws Exception {
+        String namespace = "admin3d-dev-local";
+        asset.setProvider(MediaProvider.LOCAL_DEV);
+        asset.setCloudName(namespace);
+        asset.setProviderAssetId(asset.getOperationId() + ":" + asset.getId());
+        asset.setProviderVersion(1L);
+        asset.setSecureUrl("local-dev://" + namespace + "/" + asset.getPublicId());
+        CloudinaryIdentityProperties identity = new CloudinaryIdentityProperties();
+        identity.setCloudName(namespace);
+        service = new ModelGlbDeliveryService(models, provider, identity, new MediaUploadProperties(),
+                new MediaUrlResolver(namespace));
+        Model3d draft = model(ModelStatus.PENDING, asset);
+        GlbStream expected = stream();
+        when(models.findByIdAndSourceType(PRODUCT_ID, ModelType.DESIGNER_MODEL)).thenReturn(Optional.of(draft));
+        when(provider.open(asset, "GET", null)).thenReturn(expected);
+
+        assertThat(service.openAdminPreview(PRODUCT_ID, "GET", null)).isSameAs(expected);
+        verify(provider).open(asset, "GET", null);
+    }
+
+    @Test
     void adminPreviewRejectsLegacyPublicDraftWithoutProviderFallback() {
         asset.setDeliveryType("upload");
         when(models.findByIdAndSourceType(PRODUCT_ID, ModelType.DESIGNER_MODEL))

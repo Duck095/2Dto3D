@@ -110,6 +110,69 @@ class MediaUrlResolverTest {
         assertThat(resolver.isValidModelAsset(model)).isFalse();
     }
 
+    @Test
+    void recognizesExplicitLocalDevPrivateGlbIdentityWithoutReturningAProviderUrl() {
+        String namespace = "admin3d-dev-local";
+        MediaUrlResolver localResolver = new MediaUrlResolver(namespace);
+        MediaAsset model = asset(13L, MediaKind.MODEL_3D, "glb", "raw", "/unused");
+        model.setProvider(MediaProvider.LOCAL_DEV);
+        model.setCloudName(namespace);
+        model.setProviderAssetId(OPERATION_ID + ":13");
+        model.setProviderVersion(1L);
+        model.setDeliveryType("authenticated");
+        model.setSecureUrl("local-dev://" + namespace + "/" + model.getPublicId());
+
+        assertThat(localResolver.isValidModelAsset(model)).isTrue();
+        assertThat(localResolver.resolve(model, MediaKind.MODEL_3D)).isNull();
+
+        model.setProviderAssetId("another-operation:13");
+        assertThat(localResolver.isValidModelAsset(model)).isFalse();
+    }
+
+    @Test
+    void resolvesOnlyAValidAttachedLocalDevImageToItsSameOriginDeliveryRoute() {
+        String namespace = "admin3d-dev-local";
+        MediaUrlResolver localResolver = new MediaUrlResolver(namespace);
+        MediaAsset image = asset(15L, MediaKind.IMAGE, "webp", "image", "/unused");
+        image.setProvider(MediaProvider.LOCAL_DEV);
+        image.setCloudName(namespace);
+        image.setProviderAssetId(OPERATION_ID + ":15");
+        image.setProviderVersion(1L);
+        image.setDeliveryType("upload");
+        image.setSecureUrl("local-dev://" + namespace + "/" + image.getPublicId());
+
+        assertThat(localResolver.resolve(image, MediaKind.IMAGE))
+                .isEqualTo("/api/products/media/images/15");
+
+        image.setState(MediaAssetState.READY);
+        assertThat(localResolver.resolve(image, MediaKind.IMAGE)).isNull();
+    }
+
+    @Test
+    void validatesCloudinaryAndLocalDevAgainstSeparateProviderIdentities() {
+        MediaUrlResolver mixedResolver = new MediaUrlResolver("zsxcxwta", "admin3d-dev-local");
+        MediaAsset cloudImage = asset(18L, MediaKind.IMAGE, "webp", "image", "/zsxcxwta/image/upload/v7/"
+                + "product-media/images/" + OPERATION_ID + "/18");
+        cloudImage.setCloudName("zsxcxwta");
+        cloudImage.setSecureUrl("https://res.cloudinary.com/zsxcxwta/image/upload/v7/"
+                + cloudImage.getPublicId() + ".webp");
+        MediaAsset localImage = asset(19L, MediaKind.IMAGE, "webp", "image", "/unused");
+        localImage.setProvider(MediaProvider.LOCAL_DEV);
+        localImage.setCloudName("admin3d-dev-local");
+        localImage.setProviderAssetId(OPERATION_ID + ":19");
+        localImage.setProviderVersion(1L);
+        localImage.setDeliveryType("upload");
+        localImage.setSecureUrl("local-dev://admin3d-dev-local/" + localImage.getPublicId());
+
+        assertThat(mixedResolver.resolve(cloudImage, MediaKind.IMAGE)).isEqualTo(cloudImage.getSecureUrl());
+        assertThat(mixedResolver.resolve(localImage, MediaKind.IMAGE))
+                .isEqualTo("/api/products/media/images/19");
+
+        localImage.setCloudName("zsxcxwta");
+        localImage.setSecureUrl("local-dev://zsxcxwta/" + localImage.getPublicId());
+        assertThat(mixedResolver.resolve(localImage, MediaKind.IMAGE)).isNull();
+    }
+
     private void assertRejected(MediaAsset valid, Consumer<MediaAsset> mutation) {
         MediaAsset candidate = asset(valid.getId(), valid.getMediaKind(), valid.getFormat(), valid.getResourceType(),
                 valid.getSecureUrl().substring("https://res.cloudinary.com".length()));
