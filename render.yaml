@@ -1,0 +1,101 @@
+services:
+  - type: web
+    name: 2dto3d-staging-api
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      - key: SPRING_FLYWAY_ENABLED
+        value: "false"
+      - key: SPRING_JPA_HIBERNATE_DDL_AUTO
+        value: validate
+      - key: SPRING_JPA_SHOW_SQL
+        value: "false"
+      - key: SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL
+        value: "false"
+      - key: APP_SECURITY_ALLOWED_ORIGINS
+        sync: false
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CLOUD_NAME
+        sync: false
+      - key: API_KEY
+        sync: false
+      - key: API_SECRET
+        sync: false
+      - key: VNPAY_CODE
+        value: disabled
+      - key: VNPAY_SECRET
+        value: disabled
+      - key: MOMO_PARTNER_CODE
+        value: disabled
+      - key: MOMO_ACCESS_KEY
+        value: disabled
+      - key: MOMO_SECRET_KEY
+        value: disabled
+      - key: APP_FEATURES_AI_ENABLED
+        value: "false"
+      - key: APP_FEATURES_QUOTE_ENABLED
+        value: "false"
+      - key: APP_FEATURES_CART_ENABLED
+        value: "false"
+      - key: APP_FEATURES_ORDER_ENABLED
+        value: "false"
+      - key: APP_FEATURES_CHECKOUT_ENABLED
+        value: "false"
+      - key: APP_FEATURES_PAYMENT_ENABLED
+        value: "false"
+      - key: APP_FEATURES_ADMIN_PRODUCT_SNAPSHOT_UPLOAD_ENABLED
+        value: "false"
+      - key: APP_DESIGN_ADVANCED_OPERATIONS_ENABLED
+        value: "false"
+      - key: AI_STUDIO_PROVIDERS_GPT_IMAGE_ENABLED
+        value: "false"
+      - key: AI_STUDIO_PROVIDERS_MESHY_ENABLED
+        value: "false"
+      - key: AI_STUDIO_ARTIFACTS_BACKEND
+        value: unconfigured
+      - key: AI_PROVIDER_ADMIN_DB_ENABLED
+        value: "false"
+      - key: MEDIA_LIFECYCLE_RECONCILIATION_ENABLED
+        value: "false"
+
+  - type: web
+    name: 2dto3d-staging-web
+    runtime: static
+    branch: main
+    rootDir: 2Dto3D_FE
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeployTrigger: "off"
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+      - key: VITE_DEMO_MODE
+        value: "false"
+      - key: VITE_FEATURE_AI_STUDIO
+        value: "false"
+      - key: VITE_FEATURE_AI_STUDIO_ADVANCED_OPERATIONS
+        value: "false"
+      - key: VITE_FEATURE_CART
+        value: "false"
+      - key: VITE_FEATURE_CHECKOUT
+        value: "false"
+      - key: VITE_FEATURE_PRINT_QUOTE
+        value: "false"
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -31,9 +31,30 @@ class SecurityConfigCorsTest {
                     "http://127.0.0.1:3000");
         }
 
-        CorsConfiguration production = configurationFor("prod");
-        assertThat(production.getAllowedOrigins()).contains("http://localhost:3000", "http://localhost:5173")
-                .doesNotContain("http://127.0.0.1:3000");
+        CorsConfiguration production = configurationForWithAllowedOrigins("https://hosted.example.com");
+        assertThat(production.getAllowedOrigins()).containsExactly("https://hosted.example.com")
+                .doesNotContain("http://localhost:3000", "http://localhost:5173");
+    }
+
+    @Test
+    void productionUsesOnlyExplicitHostedOrigins() {
+        CorsConfiguration production = configurationForWithAllowedOrigins(
+                "https://2dto3d.onrender.com,https://shop.example.com");
+
+        assertThat(production.getAllowedOrigins())
+                .containsExactly("https://2dto3d.onrender.com", "https://shop.example.com")
+                .doesNotContain("http://localhost:3000", "http://localhost:5173");
+    }
+
+    @Test
+    void productionRequiresValidExplicitOrigins() {
+        assertThatThrownBy(() -> configurationFor("prod"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("app.security.allowed-origins");
+        assertThatThrownBy(() -> configurationForWithAllowedOrigins("https://example.com/path"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> configurationForWithAllowedOrigins("http://example.com"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -47,7 +68,7 @@ class SecurityConfigCorsTest {
     void persistentTestAllowsOnlyItsIsolatedFrontendOrigin() {
         String testFrontendOrigin = "http://127.0.0.1:3001";
         CorsConfiguration persistentTest = configurationFor("persistent-test");
-        CorsConfiguration production = configurationFor("prod");
+        CorsConfiguration production = configurationForWithAllowedOrigins("https://hosted.example.com");
 
         assertThat(persistentTest.getAllowedOrigins()).contains(testFrontendOrigin);
         assertThat(production.getAllowedOrigins()).doesNotContain(testFrontendOrigin);
@@ -81,7 +102,7 @@ class SecurityConfigCorsTest {
 
     @Test
     void allowedOriginCanPreflightPostWithIdempotencyAndLegacyHeaders() throws Exception {
-        String origin = "http://localhost:3000";
+        String origin = "https://hosted.example.com";
         MockHttpServletResponse response = preflight("prod", origin, "POST",
                 "Idempotency-Key, Authorization, Content-Type, X-Requested-With");
 
@@ -92,7 +113,7 @@ class SecurityConfigCorsTest {
                 .contains("Idempotency-Key", "Authorization", "Content-Type", "X-Requested-With")
                 .doesNotContain("*");
 
-        CorsConfiguration configuration = configurationFor("prod");
+        CorsConfiguration configuration = configurationForWithAllowedOrigins("https://hosted.example.com");
         assertThat(configuration.getAllowedMethods()).containsExactly("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");
         assertThat(configuration.getAllowedHeaders()).containsExactly(
                 "Authorization", "Content-Type", "Range", "X-Requested-With", "Idempotency-Key").doesNotContain("*");
@@ -144,8 +165,18 @@ class SecurityConfigCorsTest {
 
     private CorsConfiguration configurationFor(String[] profiles, String testFrontendOrigin) {
         MockEnvironment environment = new MockEnvironment()
-                .withProperty("app.security.test-frontend-origin", testFrontendOrigin);
+                .withProperty("app.security.test-frontend-origin", testFrontendOrigin)
+                .withProperty("app.security.allowed-origins", "https://hosted.example.com");
         environment.setActiveProfiles(profiles);
+        SecurityConfig config = new SecurityConfig(mock(UserDetailsServiceImpl.class), mock(JwtAuthFilter.class),
+                environment, new FeatureGate(new FeatureGateProperties()));
+        return config.corsConfigurationSource().getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/me"));
+    }
+
+    private CorsConfiguration configurationForWithAllowedOrigins(String allowedOrigins) {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("app.security.allowed-origins", allowedOrigins);
+        environment.setActiveProfiles("prod");
         SecurityConfig config = new SecurityConfig(mock(UserDetailsServiceImpl.class), mock(JwtAuthFilter.class),
                 environment, new FeatureGate(new FeatureGateProperties()));
         return config.corsConfigurationSource().getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/me"));
@@ -153,7 +184,8 @@ class SecurityConfigCorsTest {
 
     private MockHttpServletResponse preflight(String profile, String origin, String method, String headers)
             throws IOException, ServletException {
-        MockEnvironment environment = new MockEnvironment();
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("app.security.allowed-origins", "https://hosted.example.com");
         environment.setActiveProfiles(profile);
         SecurityConfig config = new SecurityConfig(mock(UserDetailsServiceImpl.class), mock(JwtAuthFilter.class),
                 environment, new FeatureGate(new FeatureGateProperties()));

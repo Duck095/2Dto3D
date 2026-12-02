@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!2Dto3D_BE
+!2Dto3D_BE/.mvn
+!2Dto3D_BE/.mvn/wrapper
+!2Dto3D_BE/.mvn/wrapper/**
+!2Dto3D_BE/mvnw
+!2Dto3D_BE/pom.xml
+!2Dto3D_BE/src
+!2Dto3D_BE/src/main
+!2Dto3D_BE/src/main/**
