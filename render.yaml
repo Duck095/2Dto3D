@@ -46,7 +46,19 @@ services:
       - key: MOMO_SECRET_KEY
         value: disabled
       - key: APP_FEATURES_AI_ENABLED
+        value: "true"
+      - key: APP_DESIGN_WORKER_ENABLED
         value: "false"
+      - key: APP_DESIGN_USAGE_PER_JOB_UNITS
+        value: "0"
+      - key: APP_DESIGN_USAGE_PER_OWNER_DAILY_UNITS
+        value: "0"
+      - key: APP_DESIGN_USAGE_GLOBAL_DAILY_UNITS
+        value: "0"
+      - key: APP_DESIGN_USAGE_REFERENCE_JOB_UNITS
+        value: "0"
+      - key: APP_DESIGN_USAGE_MODEL_JOB_UNITS
+        value: "0"
       - key: APP_FEATURES_QUOTE_ENABLED
         value: "false"
       - key: APP_FEATURES_CART_ENABLED
@@ -86,7 +98,7 @@ services:
       - key: VITE_DEMO_MODE
         value: "false"
       - key: VITE_FEATURE_AI_STUDIO
-        value: "false"
+        value: "true"
       - key: VITE_FEATURE_AI_STUDIO_ADVANCED_OPERATIONS
         value: "false"
       - key: VITE_FEATURE_CART
