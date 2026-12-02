@@ -78,13 +78,19 @@ export function createAdminProductMediaApi(client = apiClient) {
 const productMediaApi = createAdminProductMediaApi();
 export const getAdminProductPreviewMedia = (...args) => productMediaApi.getAdminProductPreviewMedia(...args);
 
-export async function createAdminProductDraft(values, images, model) {
+export async function createAdminProductDraft(values, images, model, client = apiClient) {
   const body = new FormData();
   body.append('data', new Blob([JSON.stringify(buildMetadataPayload(values))], { type: 'application/json' }));
   images.forEach(image => body.append('images', image, image.name));
   body.append('model', model, model.name);
-  return requireProduct(await apiClient.post(ENDPOINTS.ADMIN_PRODUCTS.LIST, body, {
+  return requireProduct(await client.post(ENDPOINTS.ADMIN_PRODUCTS.LIST, body, {
     headers: { 'Content-Type': undefined },
+    // 207 s cold start + nine serial 60 s Cloudinary requests = 747 s before
+    // multipart transfer, validation, snapshot parsing, and database persistence.
+    // At 5 Mbps, a 135 MiB request takes about 227 s; 20 min leaves roughly
+    // 226 s for parsing and persistence after those measured/bounded costs.
+    // Keep this longer timeout scoped to product creation only.
+    timeout: 1_200_000,
   }));
 }
 

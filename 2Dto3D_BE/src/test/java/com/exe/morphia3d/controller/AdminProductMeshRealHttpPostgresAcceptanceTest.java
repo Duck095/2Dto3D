@@ -63,6 +63,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -1124,6 +1126,33 @@ class AdminProductMeshRealHttpPostgresAcceptanceTest {
                 .isEqualTo(snapshotsBefore);
     }
 
+    @Test
+    void liveHttpAdminJwtCanUploadPrivateThreeMf() throws Exception {
+        configureFakeStorage();
+        String boundary = "----Admin3dPrintBoundary" + UUID.randomUUID().toString().replace("-", "");
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writePart(body, boundary, "file", "assembly.3mf", "model/3mf", validThreeMf("live-http"));
+        body.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
+        HttpHeaders adminHeaders = authenticated(adminId, "admin3d-admin@example.invalid", Role.ADMIN, null).getHeaders();
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/admin/products/" + productId + "/print-assets"))
+                .header(HttpHeaders.AUTHORIZATION, adminHeaders.getFirst(HttpHeaders.AUTHORIZATION))
+                .header(HttpHeaders.CONTENT_TYPE, "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build();
+        HttpResponse<String> uploaded = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        evidence("live-http-private-3mf", uploaded);
+        assertThat(uploaded.statusCode()).isEqualTo(201);
+        assertThat(uploaded.body()).contains("assembly.3mf", "ATTACHED")
+                .doesNotContain("secureUrl", "publicId", "res.cloudinary.com");
+        assertThat(bootstrap.queryForObject("""
+                SELECT count(*) FROM product_print_assets asset
+                JOIN media_asset media ON media.id=asset.media_asset_id
+                WHERE asset.product_id=? AND asset.uploaded_by=? AND media.media_kind='PRINT_3MF'
+                  AND media.resource_type='raw' AND media.delivery_type='authenticated' AND media.state='ATTACHED'
+                """, Integer.class, productId, adminId)).isEqualTo(1);
+        assertThat(storedUploads).anyMatch(upload -> upload.kind() == MediaKind.PRINT_3MF);
+    }
+
     private void configureFakeStorage() throws Exception {
         storedUploads.clear();
         reset(storage);
@@ -1133,7 +1162,7 @@ class AdminProductMeshRealHttpPostgresAcceptanceTest {
             byte[] bytes;
             try (var stream = media.file().getInputStream()) { bytes = stream.readAllBytes(); }
             storedUploads.add(new StoredUpload(intent.mediaKind(), bytes, sha256(bytes)));
-            String format = media.mediaKind() == MediaKind.MODEL_3D ? "glb" : "png";
+            String format = media.format();
             String signature = "authenticated".equals(intent.deliveryType()) ? "/s--test-signature--" : "";
             return new MediaUploadResult(MediaProvider.CLOUDINARY, "test-cloud",
                     "fake-asset-" + intent.mediaAssetId(), intent.publicId(), intent.mediaKind(),
@@ -1202,6 +1231,19 @@ class AdminProductMeshRealHttpPostgresAcceptanceTest {
                 + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
         output.write(bytes);
         output.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static byte[] validThreeMf(String model) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+            zip.write("<Types/>".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("3D/3dmodel.model"));
+            zip.write(("<model>" + model + "</model>").getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
     }
 
     private static byte[] validGlb() {

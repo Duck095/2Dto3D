@@ -180,6 +180,7 @@ export default function AdminProductsPage() {
   const [meshDisplayNames, setMeshDisplayNames] = useState({});
   const [createError, setCreateError] = useState('');
   const [creating, setCreating] = useState(false);
+  const createMutationLock = useRef(false);
   const [selectedId, setSelectedId] = useState(null);
   const [meshHasUnsavedChanges, setMeshHasUnsavedChanges] = useState(false);
   const [localUploadedModel, setLocalUploadedModel] = useState(null);
@@ -352,10 +353,12 @@ export default function AdminProductsPage() {
 
   const submitCreate = async event => {
     event.preventDefault();
+    if (createMutationLock.current) return;
     const fileError = validateFiles();
     if (!createValues.name.trim()) { setCreateError('Tên sản phẩm là bắt buộc.'); return; }
     if (createValues.name.length > 150 || createValues.description.length > 255 || createValues.category.length > 100) { setCreateError('Tên tối đa 150 ký tự, mô tả 255 ký tự và danh mục 100 ký tự.'); return; }
     if (fileError) { setCreateError(fileError); return; }
+    createMutationLock.current = true;
     setCreating(true); setCreateError('');
     try {
       const created = await createAdminProductDraft({ ...createValues, name: createValues.name.trim() }, images, modelFile);
@@ -366,7 +369,7 @@ export default function AdminProductsPage() {
       setCreateOpen(false); setCreateValues({ name: '', description: '', category: '' }); setImages([]); setModelFile(null); refresh();
       setMutation({ id: null, action: '', message: 'Backend đã tạo bản nháp. Danh sách vừa được tải lại từ máy chủ.', error: '' });
     } catch (error) { setCreateError(getAdminMutationErrorMessage(error, 'create')); }
-    finally { setCreating(false); }
+    finally { createMutationLock.current = false; setCreating(false); }
   };
 
   const submitEdit = async event => {
