@@ -199,9 +199,9 @@ class DesignProjectRuntimePrivilegesPostgresTest {
     @Test
     void migrationHasExpectedVersionAndOnlyApprovedEffectivePrivileges() {
         assertThat(bootstrap.queryForObject("SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-                .isEqualTo(32);
+                .isEqualTo(33);
         assertThat(bootstrap.queryForObject("SELECT count(*) FROM flyway_schema_history WHERE success", Integer.class))
-                .isEqualTo(32);
+                .isEqualTo(33);
         assertThat(bootstrap.queryForObject("SELECT checksum FROM flyway_schema_history WHERE version='30' AND success", Integer.class))
                 .isEqualTo(1_130_819_994);
         assertThat(bootstrap.queryForObject("SELECT max(version::int) FROM flyway_schema_history WHERE success AND version::int <= 24", Integer.class))
