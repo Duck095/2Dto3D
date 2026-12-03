@@ -13,6 +13,8 @@ import com.exe.morphia3d.service.MediaStorageService;
 import com.exe.morphia3d.service.MediaUploadIntent;
 import com.exe.morphia3d.service.MediaUploadResult;
 import com.exe.morphia3d.service.ValidatedMedia;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,6 +37,7 @@ import static com.exe.morphia3d.service.MediaStorageException.Reason.UNSUPPORTED
 
 public class CloudinaryMediaStorageService implements MediaStorageService {
 
+    private static final Logger log = LoggerFactory.getLogger(CloudinaryMediaStorageService.class);
 
     private static final String CLOUDINARY_DELIVERY_HOST = "res.cloudinary.com";
     private static final long MAX_SDK_UPLOAD_BYTES = 50L * 1024 * 1024;
@@ -68,40 +71,66 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
 
     @Override
     public MediaUploadResult upload(MediaUploadIntent intent, ValidatedMedia media) {
-        validateRequest(intent, media);
-        properties.validate();
-
-        InputStream multipartInput;
+        long startedAtNanos = System.nanoTime();
+        String stage = "request_validation";
         try {
-            multipartInput = media.file().getInputStream();
-        } catch (IOException | RuntimeException exception) {
-            throw new MediaStorageException(INPUT_STREAM_FAILURE);
-        }
+            validateRequest(intent, media);
+            stage = "storage_configuration_validation";
+            properties.validate();
 
-        try (InputStream input = new LocalMediaInputStream(multipartInput)) {
-            Map<?, ?> response;
-            Path stagedFile = stageForSdk(input, media.byteCount(), media.format());
-            try {
-                response = cloudinary.uploader().upload(stagedFile.toFile(), uploadOptions(intent));
-            } catch (IOException exception) {
-                if (hasLocalReadFailure(exception)) {
-                    throw new MediaStorageException(INPUT_STREAM_FAILURE);
+            stage = "multipart_stream_open";
+            InputStream multipartInput = media.file().getInputStream();
+            try (InputStream input = new LocalMediaInputStream(multipartInput)) {
+                stage = "temporary_file_staging";
+                Path stagedFile = stageForSdk(input, media.byteCount(), media.format());
+                Map<?, ?> response;
+                try {
+                    stage = "cloudinary_sdk_invocation";
+                    response = cloudinary.uploader().upload(stagedFile.toFile(), uploadOptions(intent));
+                } catch (IOException exception) {
+                    if (hasLocalReadFailure(exception)) {
+                        throw new MediaStorageException(INPUT_STREAM_FAILURE, exception);
+                    }
+                    throw new MediaStorageException(PROVIDER_UNAVAILABLE, exception);
+                } finally {
+                    deleteStagedFile(stagedFile);
                 }
-                throw new MediaStorageException(PROVIDER_UNAVAILABLE);
-            } finally {
-                deleteStagedFile(stagedFile);
+
+                stage = "provider_response_validation";
+                return parseUploadResponse(intent, media, response);
             }
-            return parseUploadResponse(intent, media, response);
         } catch (MediaStorageException exception) {
+            logUploadFailure(intent, stage, exception.getReason().name(), exception, startedAtNanos);
             throw exception;
         } catch (LocalMediaReadException exception) {
-            throw new MediaStorageException(INPUT_STREAM_FAILURE);
+            MediaStorageException failure = new MediaStorageException(INPUT_STREAM_FAILURE, exception);
+            logUploadFailure(intent, stage, failure.getReason().name(), exception, startedAtNanos);
+            throw failure;
         } catch (IOException exception) {
-            // The wrapped stream is the only other checked-I/O source in this block.
-            throw new MediaStorageException(INPUT_STREAM_FAILURE);
+            MediaStorageException failure = new MediaStorageException(INPUT_STREAM_FAILURE, exception);
+            logUploadFailure(intent, stage, failure.getReason().name(), exception, startedAtNanos);
+            throw failure;
         } catch (RuntimeException exception) {
-            throw new MediaStorageException(PROVIDER_UNAVAILABLE);
+            MediaStorageException failure = new MediaStorageException(PROVIDER_UNAVAILABLE, exception);
+            logUploadFailure(intent, stage, "SDK_RUNTIME_FAILURE", exception, startedAtNanos);
+            throw failure;
         }
+    }
+
+    private void logUploadFailure(MediaUploadIntent intent, String stage, String category,
+                                  Throwable failure, long startedAtNanos) {
+        String operationId = intent == null ? "unavailable" : intent.operationId().toString();
+        String mediaAssetId = intent == null ? "unavailable" : Long.toString(intent.mediaAssetId());
+        String mediaKind = intent == null ? "unavailable" : intent.mediaKind().name();
+        Throwable diagnosticCause = failure instanceof MediaStorageException storageFailure
+                && storageFailure.getCause() != null ? storageFailure.getCause() : failure;
+        String safeCategory = "cloudinary_sdk_invocation".equals(stage)
+                && diagnosticCause instanceof IOException ? "SDK_IO_FAILURE" : category;
+        String exceptionClass = diagnosticCause == null ? "unavailable" : diagnosticCause.getClass().getSimpleName();
+        log.warn("Media upload failed requestCorrelationId={} operationId={} mediaAssetId={} mediaKind={} "
+                        + "stage={} elapsedMs={} providerHttpStatus=unknown providerErrorCategory={} exceptionClass={}",
+                operationId, operationId, mediaAssetId, mediaKind, stage,
+                (System.nanoTime() - startedAtNanos) / 1_000_000, safeCategory, exceptionClass);
     }
 
     @Override
