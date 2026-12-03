@@ -18,6 +18,11 @@ public class MediaStorageException extends RuntimeException {
         this.reason = reason;
     }
 
+    public MediaStorageException(Reason reason, Throwable cause) {
+        super(safeMessage(reason), cause);
+        this.reason = reason;
+    }
+
     public Reason getReason() {
         return reason;
     }

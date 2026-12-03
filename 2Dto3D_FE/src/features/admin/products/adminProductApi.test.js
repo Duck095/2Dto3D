@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAdminProductImageApi, createAdminProductMediaApi, createAdminProductMeshApi, createAdminProductPrintAssetApi, getAdminMeshLoadErrorMessage } from './adminProductApi.js';
+import { createAdminProductDraft, createAdminProductImageApi, createAdminProductMediaApi, createAdminProductMeshApi, createAdminProductPrintAssetApi, getAdminMeshLoadErrorMessage } from './adminProductApi.js';
 
 const structure = {
   productId: 17, mediaAssetId: 23, structureSnapshotId: '123e4567-e89b-42d3-a456-426614174000', parserVersion: 'v1', defaultSceneIndex: 0,
@@ -11,6 +11,23 @@ const structure = {
   materials: [], textures: [], images: [],
 };
 const configuration = { productId: 17, mediaAssetId: 23, structureSnapshotId: structure.structureSnapshotId, revision: 0, configured: false, materialId: null, meshes: [] };
+
+test('draft creation uses the multipart contract and waits beyond the per-asset storage timeout', async () => {
+  const calls = [];
+  const response = { id: 17, sourceType: 'DESIGNER_MODEL', name: 'Draft', status: 'PENDING' };
+  const client = { post: async (...args) => { calls.push(args); return response; } };
+  const image = new File(['image'], 'preview.png', { type: 'image/png' });
+  const model = new File(['glb'], 'model.glb', { type: 'model/gltf-binary' });
+
+  assert.equal(await createAdminProductDraft({ name: 'Draft' }, [image], model, client), response);
+
+  assert.equal(calls[0][0], '/admin/products');
+  assert.equal(calls[0][1].get('data').type, 'application/json');
+  assert.equal(calls[0][1].getAll('images')[0].name, 'preview.png');
+  assert.equal(calls[0][1].get('model').name, 'model.glb');
+  assert.equal(calls[0][2].headers['Content-Type'], undefined);
+  assert.equal(calls[0][2].timeout, 1_200_000);
+});
 
 test('admin preview adapter returns only the authenticated backend preview route', async () => {
   const calls = [];

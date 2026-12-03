@@ -145,6 +145,33 @@ class AppRuntimePrivilegeMigrationPostgresTest {
     }
 
     @Test
+    void runtimeCanServeAdminTaskAcceptanceQueueWithOnlySubmissionReadAccess() throws Exception {
+        assertThat(bootstrap.queryForObject("""
+                SELECT has_column_privilege('app_runtime', 'public.task_submissions', 'id', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'task_id', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'submission_number', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'submitted_by_user_id', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'submitted_by_staff_profile_id', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'assignment_cycle', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'result_description', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'result_url', 'SELECT')
+                   AND has_column_privilege('app_runtime', 'public.task_submissions', 'submitted_at', 'SELECT')
+                """, Boolean.class)).isTrue();
+        assertThat(bootstrap.queryForObject("""
+                SELECT NOT has_table_privilege('app_runtime', 'public.task_submissions', 'INSERT')
+                   AND NOT has_table_privilege('app_runtime', 'public.task_submissions', 'UPDATE')
+                   AND NOT has_table_privilege('app_runtime', 'public.task_submissions', 'DELETE')
+                """, Boolean.class)).isTrue();
+
+        mvc.perform(get("/api/admin/tasks/acceptance")
+                        .with(user("task-acceptance-user").roles("USER")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/tasks/acceptance")
+                        .with(user("task-acceptance-admin").roles("ADMIN")))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void runtimeRegistrationUsesDatabaseDefaultsAndRejectsPrivilegeFields() throws Exception {
         String registration = "{\"name\":\"Disposable User\",\"email\":\"registration-runtime@example.invalid\","
                 + "\"password\":\"secret1\",\"role\":\"ADMIN\",\"status\":\"UNACTIVE\"}";

@@ -112,7 +112,7 @@ class AiGenerationJobMigrationPostgresTest {
         PostgresTestRoleProvisioning.grantSnapshotReferencePrivileges(jdbc);
 
         Flyway current = flyway(dataSource, null);
-        assertThat(current.migrate().migrationsExecuted).isEqualTo(18);
+        assertThat(current.migrate().migrationsExecuted).isEqualTo(19);
         current.validate();
         assertThat(jdbc.queryForObject("""
                 SELECT quality FROM ai_generation_jobs WHERE generation_job_id = ?

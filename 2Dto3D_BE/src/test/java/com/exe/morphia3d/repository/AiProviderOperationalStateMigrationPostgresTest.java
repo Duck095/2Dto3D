@@ -39,14 +39,14 @@ class AiProviderOperationalStateMigrationPostgresTest {
         assertThat(throughV14.migrate().migrationsExecuted).isEqualTo(14);
         PostgresTestRoleProvisioning.grantSnapshotReferencePrivileges(bootstrap);
         Flyway flyway = flyway(fresh, null);
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(18);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(19);
         flyway.validate();
         assertThat(bootstrap.queryForObject("""
                 SELECT count(*) FROM public.flyway_schema_history WHERE success AND version::int BETWEEN 1 AND 32
                 """, Integer.class)).isEqualTo(32);
         assertThat(bootstrap.queryForObject("""
                 SELECT max(version::int) FROM public.flyway_schema_history WHERE success
-                """, Integer.class)).isEqualTo(32);
+                """, Integer.class)).isEqualTo(33);
         DesignPipelineMigrationPostgresTest.validateDesignEntityMappings(
                 POSTGRES.getJdbcUrl().replace("/postgres?", "/ai_provider_state_fresh?"),
                 POSTGRES.getUsername(), POSTGRES.getPassword());
@@ -141,7 +141,7 @@ class AiProviderOperationalStateMigrationPostgresTest {
         assertThat(throughV27.migrate().migrationsExecuted).isEqualTo(13);
         throughV27.validate();
 
-        Flyway upgrade = flyway(upgradeDataSource, null);
+        Flyway upgrade = flyway(upgradeDataSource, MigrationVersion.fromVersion("32"));
         assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(5);
         upgrade.validate();
         assertThat(upgrade.migrate().migrationsExecuted).isZero();

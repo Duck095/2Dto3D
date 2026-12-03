@@ -12,8 +12,12 @@ import com.exe.morphia3d.service.MediaStorageProperties;
 import com.exe.morphia3d.service.MediaUploadIntent;
 import com.exe.morphia3d.service.MediaUploadResult;
 import com.exe.morphia3d.service.ValidatedMedia;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -514,7 +518,7 @@ class CloudinaryMediaStorageServiceTest {
         MediaUploadIntent intent = intent(MediaKind.IMAGE);
         ValidatedMedia media = validated(MediaKind.IMAGE, "png", new byte[]{1, 2, 3});
         when(uploader.upload(any(File.class), any(Map.class)))
-                .thenThrow(new IOException("api_secret=test-secret provider response payload"));
+                .thenThrow(new IOException("provider response payload sentinel-42"));
 
         assertThatThrownBy(() -> storage.upload(intent, media))
                 .isInstanceOfSatisfying(MediaStorageException.class, exception -> {
@@ -535,6 +539,39 @@ class CloudinaryMediaStorageServiceTest {
                 .isInstanceOf(MediaStorageException.class)
                 .extracting(exception -> ((MediaStorageException) exception).getReason())
                 .isEqualTo(MediaStorageException.Reason.PROVIDER_UNAVAILABLE);
+    }
+
+    @Test
+    void logsSanitizedCloudinaryInvocationFailureWithOperationAndAssetCorrelation() throws Exception {
+        MediaUploadIntent intent = intent(MediaKind.MODEL_3D);
+        ValidatedMedia media = validated(MediaKind.MODEL_3D, "glb", new byte[12]);
+        when(uploader.upload(any(File.class), any(Map.class)))
+                .thenThrow(new IOException("provider response payload sentinel-42"));
+
+        Logger logger = (Logger) LoggerFactory.getLogger(CloudinaryMediaStorageService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThatThrownBy(() -> storage.upload(intent, media))
+                    .isInstanceOfSatisfying(MediaStorageException.class, exception ->
+                            assertThat(exception.getReason()).isEqualTo(MediaStorageException.Reason.PROVIDER_UNAVAILABLE));
+
+            assertThat(appender.list).hasSize(1);
+            String diagnostic = appender.list.get(0).getFormattedMessage();
+            assertThat(diagnostic)
+                    .contains("requestCorrelationId=" + intent.operationId())
+                    .contains("operationId=" + intent.operationId())
+                    .contains("mediaAssetId=" + intent.mediaAssetId())
+                    .contains("mediaKind=MODEL_3D")
+                    .contains("stage=cloudinary_sdk_invocation")
+                    .contains("providerErrorCategory=SDK_IO_FAILURE")
+                    .contains("exceptionClass=IOException")
+                    .doesNotContain("sentinel-42", "provider response payload");
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     private MediaUploadIntent intent(MediaKind kind) {

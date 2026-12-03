@@ -7,6 +7,10 @@ import com.exe.morphia3d.enums.MediaKind;
 import com.exe.morphia3d.enums.MediaProvider;
 import com.exe.morphia3d.enums.Role;
 import com.exe.morphia3d.security.UserPrincipal;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -160,6 +164,34 @@ class DesignerModelUploadServiceTest {
         verify(lifecycle).requestCleanup(operation, operation.mediaAssetIds());
         verify(lifecycle, never()).attach(any(), anyCollection());
         verify(persistence, never()).persist(any(), any(), any());
+    }
+
+    @Test
+    void recordsSanitizedStageWhenRecordingProviderResultFails() {
+        RuntimeException recordFailure = new IllegalStateException("sensitive provider body sentinel-do-not-log");
+        org.mockito.Mockito.doThrow(recordFailure).when(lifecycle).recordUpload(modelIntent, modelResult);
+        Logger logger = (Logger) LoggerFactory.getLogger(DesignerModelUploadService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThatThrownBy(() -> service.create(principal, metadata, images, model))
+                    .isSameAs(recordFailure);
+
+            assertThat(appender.list).hasSize(1);
+            String diagnostic = appender.list.get(0).getFormattedMessage();
+            assertThat(diagnostic)
+                    .contains("requestCorrelationId=" + operation.operationId())
+                    .contains("operationId=" + operation.operationId())
+                    .contains("mediaAssetId=101")
+                    .contains("mediaKind=MODEL_3D")
+                    .contains("stage=record_upload")
+                    .contains("exceptionClass=IllegalStateException")
+                    .doesNotContain("sentinel-do-not-log", "sensitive provider body");
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
