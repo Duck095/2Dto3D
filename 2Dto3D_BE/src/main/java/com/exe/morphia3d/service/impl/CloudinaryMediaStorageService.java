@@ -97,8 +97,14 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                 }
 
                 stage = "provider_response_validation";
+                rejectProviderErrorResponse(response);
                 return parseUploadResponse(intent, media, response);
             }
+        } catch (CloudinaryProviderResponseException exception) {
+            MediaStorageException failure = new MediaStorageException(PROVIDER_UNAVAILABLE, exception);
+            logUploadFailure(intent, "cloudinary_provider_response", exception.category(), exception,
+                    startedAtNanos, exception.httpStatus() == null ? "unknown" : exception.httpStatus().toString());
+            throw failure;
         } catch (MediaStorageException exception) {
             logUploadFailure(intent, stage, exception.getReason().name(), exception, startedAtNanos);
             throw exception;
@@ -119,6 +125,11 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
 
     private void logUploadFailure(MediaUploadIntent intent, String stage, String category,
                                   Throwable failure, long startedAtNanos) {
+        logUploadFailure(intent, stage, category, failure, startedAtNanos, "unknown");
+    }
+
+    private void logUploadFailure(MediaUploadIntent intent, String stage, String category,
+                                  Throwable failure, long startedAtNanos, String providerHttpStatus) {
         String operationId = intent == null ? "unavailable" : intent.operationId().toString();
         String mediaAssetId = intent == null ? "unavailable" : Long.toString(intent.mediaAssetId());
         String mediaKind = intent == null ? "unavailable" : intent.mediaKind().name();
@@ -128,9 +139,54 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                 && diagnosticCause instanceof IOException ? "SDK_IO_FAILURE" : category;
         String exceptionClass = diagnosticCause == null ? "unavailable" : diagnosticCause.getClass().getSimpleName();
         log.warn("Media upload failed requestCorrelationId={} operationId={} mediaAssetId={} mediaKind={} "
-                        + "stage={} elapsedMs={} providerHttpStatus=unknown providerErrorCategory={} exceptionClass={}",
+                        + "stage={} elapsedMs={} providerHttpStatus={} providerErrorCategory={} exceptionClass={}",
                 operationId, operationId, mediaAssetId, mediaKind, stage,
-                (System.nanoTime() - startedAtNanos) / 1_000_000, safeCategory, exceptionClass);
+                (System.nanoTime() - startedAtNanos) / 1_000_000, providerHttpStatus, safeCategory, exceptionClass);
+    }
+
+    private void rejectProviderErrorResponse(Map<?, ?> response) {
+        if (response == null || !response.containsKey("error")) {
+            return;
+        }
+
+        Object errorValue = response.get("error");
+        if (!(errorValue instanceof Map<?, ?> error)) {
+            throw new CloudinaryProviderResponseException(null, "PROVIDER_ERROR_RESPONSE");
+        }
+
+        Integer httpStatus = providerHttpStatus(error.get("http_code"));
+        throw new CloudinaryProviderResponseException(httpStatus, providerErrorCategory(httpStatus));
+    }
+
+    private Integer providerHttpStatus(Object value) {
+        if (!(value instanceof Number number)) {
+            return null;
+        }
+        try {
+            int status = new BigDecimal(number.toString()).intValueExact();
+            return status >= 100 && status <= 599 ? status : null;
+        } catch (NumberFormatException | ArithmeticException exception) {
+            return null;
+        }
+    }
+
+    private String providerErrorCategory(Integer httpStatus) {
+        if (httpStatus == null) {
+            return "PROVIDER_ERROR_RESPONSE";
+        }
+        if (httpStatus == 401 || httpStatus == 403) {
+            return "PROVIDER_AUTHORIZATION_REJECTED";
+        }
+        if (httpStatus == 400 || httpStatus == 404 || httpStatus == 422) {
+            return "PROVIDER_REQUEST_REJECTED";
+        }
+        if (httpStatus == 420 || httpStatus == 429) {
+            return "PROVIDER_RATE_LIMITED";
+        }
+        if (httpStatus >= 500) {
+            return "PROVIDER_SERVER_ERROR";
+        }
+        return "PROVIDER_HTTP_ERROR";
     }
 
     @Override
@@ -210,6 +266,7 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                 "overwrite", false,
                 "use_filename", false,
                 "unique_filename", false,
+                "return_error", true,
                 "connect_timeout", properties.getConnectTimeoutMillis(),
                 "connection_request_timeout", properties.getConnectionRequestTimeoutMillis(),
                 "timeout", properties.getRequestTimeoutMillis());
@@ -495,6 +552,24 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
     private static final class LocalMediaReadException extends IOException {
         private LocalMediaReadException() {
             super("local media stream failed");
+        }
+    }
+
+    private static final class CloudinaryProviderResponseException extends RuntimeException {
+        private final Integer httpStatus;
+        private final String category;
+
+        private CloudinaryProviderResponseException(Integer httpStatus, String category) {
+            this.httpStatus = httpStatus;
+            this.category = category;
+        }
+
+        private Integer httpStatus() {
+            return httpStatus;
+        }
+
+        private String category() {
+            return category;
         }
     }
 }

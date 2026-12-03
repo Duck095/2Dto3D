@@ -95,6 +95,7 @@ class CloudinaryMediaStorageServiceTest {
                 .containsEntry("overwrite", false)
                 .containsEntry("use_filename", false)
                 .containsEntry("unique_filename", false)
+                .containsEntry("return_error", true)
                 .containsEntry("connect_timeout", 5_000)
                 .containsEntry("timeout", 60_000)
                 .containsEntry("connection_request_timeout", 5_000);
@@ -568,6 +569,40 @@ class CloudinaryMediaStorageServiceTest {
                     .contains("providerErrorCategory=SDK_IO_FAILURE")
                     .contains("exceptionClass=IOException")
                     .doesNotContain("sentinel-42", "provider response payload");
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void returnsCloudinaryHttpFailuresAsSanitizedDiagnostics() throws Exception {
+        MediaUploadIntent intent = intent(MediaKind.MODEL_3D);
+        ValidatedMedia media = validated(MediaKind.MODEL_3D, "glb", new byte[12]);
+        Map<String, Object> providerError = Map.of("error", Map.of(
+                "http_code", 401,
+                "message", "api_secret=test-secret signature=s--sensitive-- private-url=https://private.example/x"));
+        when(uploader.upload(any(File.class), any(Map.class))).thenReturn(providerError);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(CloudinaryMediaStorageService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThatThrownBy(() -> storage.upload(intent, media))
+                    .isInstanceOfSatisfying(MediaStorageException.class, exception ->
+                            assertThat(exception.getReason()).isEqualTo(MediaStorageException.Reason.PROVIDER_UNAVAILABLE));
+
+            assertThat(appender.list).hasSize(1);
+            String diagnostic = appender.list.get(0).getFormattedMessage();
+            assertThat(diagnostic)
+                    .contains("stage=cloudinary_provider_response")
+                    .contains("providerHttpStatus=401")
+                    .contains("providerErrorCategory=PROVIDER_AUTHORIZATION_REJECTED")
+                    .doesNotContain("test-secret", "s--sensitive--", "private.example", "signature=");
+            assertThat(uploadOptions()).containsEntry("return_error", true)
+                    .containsEntry("resource_type", "raw")
+                    .containsEntry("type", "authenticated");
         } finally {
             logger.detachAppender(appender);
             appender.stop();
